@@ -1,0 +1,10 @@
+# The Dockerfile only copies manager/ and headless/: the rest is not needed in the build context
+.git
+.github
+local
+Packages
+manager-data
+manager/data
+**/node_modules
+headless/build
+docs

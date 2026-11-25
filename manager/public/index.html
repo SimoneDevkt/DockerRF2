@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rF2 Server Manager</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23e8462b%22/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <h1>rF2 Server Manager</h1>
+    <div class="topbar-tools">
+      <select id="lang-select" aria-label="Lingua / Language"></select>
+      <span id="conn" class="pill" data-i18n="conn.connecting">connessione…</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <h2 data-i18n="sidebar.servers">Server</h2>
+        <button id="btn-new" class="btn small" data-i18n="sidebar.new">+ Nuovo</button>
+      </div>
+      <ul id="instance-list"></ul>
+      <div id="sys-stats" class="sys-stats" hidden></div>
+    </aside>
+
+    <main id="main">
+      <section id="empty" class="empty">
+        <p data-i18n="empty.title">Nessun server selezionato.</p>
+        <p class="muted" data-i18n="empty.hint">Crea un server indicando la cartella di installazione di rFactor 2 Dedicated.</p>
+        <div id="setup-status" class="setup-status"></div>
+      </section>
+
+      <section id="detail" hidden>
+        <div class="detail-head">
+          <div>
+            <h2 id="d-name"></h2>
+            <span id="d-status" class="status"></span>
+            <span id="d-error" class="error-text"></span>
+          </div>
+          <div class="actions">
+            <button data-action="start" class="btn primary" data-i18n="action.start">Avvia</button>
+            <button data-action="restart" class="btn" data-i18n="action.restart">Riavvia</button>
+            <button data-action="stop" class="btn danger" data-i18n="action.stop">Ferma</button>
+          </div>
+        </div>
+
+        <nav class="tabs">
+          <button data-tab="overview" class="active" data-i18n="tab.live">Live</button>
+          <button data-tab="events" data-i18n="tab.events">Eventi</button>
+          <button data-tab="config" data-i18n="tab.config">Configurazione</button>
+          <button data-tab="content" data-i18n="tab.content">Contenuti</button>
+          <button data-tab="advanced" data-i18n="tab.advanced">Opzioni avanzate</button>
+          <button data-tab="results" data-i18n="tab.results">Risultati</button>
+          <button data-tab="logs" data-i18n="tab.logs">Log</button>
+        </nav>
+
+        <div data-panel="overview">
+          <div class="cards" id="session-cards"></div>
+
+          <div class="grid2">
+            <div class="card">
+              <h3 data-i18n="live.commands">Comandi sessione</h3>
+              <div class="btn-row">
+                <button class="btn" data-cmd="VOTE_MECH_NEXT_SESSION" data-i18n="cmd.VOTE_MECH_NEXT_SESSION">Sessione successiva</button>
+                <button class="btn" data-cmd="VOTE_MECH_RESTART_RACE" data-i18n="cmd.VOTE_MECH_RESTART_RACE">Riavvia gara</button>
+                <button class="btn" data-cmd="VOTE_MECH_RESTART_EVENT" data-i18n="cmd.VOTE_MECH_RESTART_EVENT">Riavvia evento</button>
+                <button class="btn" data-cmd="VOTE_MECH_NEXT_EVENT" data-i18n="cmd.VOTE_MECH_NEXT_EVENT">Evento successivo</button>
+              </div>
+              <p class="muted" data-i18n="live.unavailable">Bandiere, penalità, squalifiche e "direttamente in gara" non sono disponibili: il server dedicato non li esegue.</p>
+            </div>
+
+            <div class="card chat">
+              <h3 data-i18n="live.chat">Chat</h3>
+              <div id="chat-log" class="chat-log"></div>
+              <form id="chat-form" class="inline-form">
+                <input id="chat-input" maxlength="200" data-i18n-ph="live.chatPlaceholder" placeholder="Messaggio ai piloti">
+                <button class="btn" data-i18n="common.send">Invia</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="live.standings">Classifica live</h3>
+            <div class="table-wrap">
+              <table id="standings">
+                <thead><tr>
+                  <th data-i18n="col.pos">Pos</th><th data-i18n="col.driver">Pilota</th><th data-i18n="col.car">Auto</th>
+                  <th data-i18n="col.class">Classe</th><th data-i18n="col.laps">Giri</th>
+                  <th data-i18n="col.bestLap">Miglior giro</th><th data-i18n="col.lastLap">Ultimo giro</th>
+                  <th data-i18n="col.gap">Distacco</th><th data-i18n="col.pit">Pit</th><th data-i18n="col.pen">Pen</th><th></th>
+                </tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div data-panel="config" hidden>
+          <form id="config-form" class="card form-grid"></form>
+          <div class="card" id="update-card"></div>
+        </div>
+
+        <div data-panel="events" hidden>
+          <div id="events-panel"></div>
+        </div>
+
+        <div data-panel="content" hidden>
+          <div class="card">
+            <div class="ws-head">
+              <h3 data-i18n="ws.title">Steam Workshop</h3>
+              <div class="ws-tools">
+                <input id="ws-search" type="search" data-i18n-ph="ws.search" placeholder="Cerca…">
+                <select id="ws-filter">
+                  <option value="all" data-i18n="ws.filter.all">Tutti</option>
+                  <option value="track" data-i18n="ws.filter.track">Piste</option>
+                  <option value="vehicle" data-i18n="ws.filter.vehicle">Auto</option>
+                  <option value="installed" data-i18n="ws.filter.installed">Installati</option>
+                  <option value="updates" data-i18n="ws.filter.updates">Da aggiornare</option>
+                </select>
+                <button id="ws-refresh" class="btn small" type="button" data-i18n="ws.checkUpdates">Controlla aggiornamenti</button>
+              </div>
+            </div>
+            <p class="muted" data-i18n="ws.intro">Contenuti ufficiali Studio 397: un clic per scaricarli (steamcmd, senza account) e
+              installarli sul server. Se aggiorni un contenuto usato dalla mod del server, la mod viene rigenerata da sola. A server fermo.</p>
+            <form id="ws-add" class="ws-add">
+              <input name="id" data-i18n-ph="ws.otherPlaceholder" placeholder="Altro contenuto: ID o link del Workshop" required>
+              <button class="btn small" type="submit" data-i18n="ws.add">Aggiungi</button>
+            </form>
+            <p id="ws-error" class="bad-text" hidden></p>
+            <div id="ws-grid" class="ws-grid"></div>
+          </div>
+          <div class="card">
+            <h3 data-i18n="up.title">Carica dal PC</h3>
+            <p class="muted" data-i18n="up.intro">Pacchetti .rfcmp e .rfmod, oppure archivi .zip, .7z e .rar che li contengono
+              (anche in sottocartelle). Il manager li mette in Packages/ e li installa; se il contenuto fa parte della mod del
+              server, la mod viene rigenerata.</p>
+            <label id="up-drop" class="up-drop">
+              <input id="up-file" type="file" multiple accept=".rfcmp,.rfmod,.zip,.7z,.rar">
+              <span data-i18n="up.drop">Trascina qui i file o clicca per sceglierli</span>
+            </label>
+            <label class="check up-opt"><input id="up-install" type="checkbox" checked> <span data-i18n="up.installNow">Installa subito (a server fermo)</span></label>
+            <div id="up-queue" class="up-queue"></div>
+          </div>
+          <div class="card">
+            <h3 data-i18n="rm.title">Piste e auto installate</h3>
+            <p class="muted" data-i18n="rm.intro">Una pista o un'auto si può rimuovere solo se nessuna mod installata la usa.</p>
+            <label class="check rm-opt"><input id="rm-comp-pkg" type="checkbox"> <span data-i18n="rm.alsoPackage">Elimina anche il pacchetto in Packages/</span></label>
+            <ul id="installed-list" class="list"></ul>
+          </div>
+          <div class="grid2">
+            <div class="card">
+              <h3 data-i18n="content.mods">Mod installate</h3>
+              <label class="check rm-opt"><input id="rm-mod-pkg" type="checkbox"> <span data-i18n="rm.alsoPackage">Elimina anche il pacchetto in Packages/</span></label>
+              <ul id="mods-list" class="list"></ul>
+            </div>
+            <div class="card">
+              <h3 data-i18n="content.packages">Pacchetti in Packages/</h3>
+              <p class="muted" data-i18n="content.packagesIntro">Installazione con ModMgr, a server fermo. Prima i componenti (.rfcmp), poi le mod (.rfmod).</p>
+              <ul id="packages-list" class="list"></ul>
+              <div class="form-actions"><button id="btn-install-all" class="btn primary" data-i18n="content.installAll">Installa tutti</button></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3 data-i18n="sm.title">Crea mod del server</h3>
+            <p class="muted" data-i18n="sm.intro">Scegli piste e auto installate: il manager genera il pacchetto .rfmod (senza MAS2), lo
+              installa, lo imposta come mod del server e mette i layout nella rotazione dell'evento. A server fermo.</p>
+            <form id="servermod-form" class="form-grid">
+              <label><span data-i18n="sm.name">Nome della mod</span><input name="name" required maxlength="41" pattern="[A-Za-z0-9][A-Za-z0-9 _\-]*" data-i18n-ph="sm.namePlaceholder" placeholder="Serata del giovedì"></label>
+              <label><span data-i18n="sm.version">Versione</span><input name="version" required value="1.0" pattern="\d+(\.\d+)*"></label>
+              <fieldset class="pick"><legend data-i18n="sm.tracks">Piste</legend><div id="servermod-tracks" class="muted">—</div></fieldset>
+              <fieldset class="pick"><legend data-i18n="sm.cars">Auto</legend><div id="servermod-cars" class="muted">—</div></fieldset>
+              <div class="form-actions"><button id="btn-servermod" class="btn primary" type="submit" data-i18n="sm.create">Crea e installa</button></div>
+            </form>
+          </div>
+        </div>
+
+        <div data-panel="advanced" hidden>
+          <div class="card">
+            <p class="muted" data-i18n="adv.intro">Tutte le opzioni di Multiplayer.JSON del profilo. Modificabili solo a server fermo.</p>
+            <input id="adv-filter" data-i18n-ph="adv.filter" placeholder="Filtra opzioni…">
+            <form id="adv-form"></form>
+          </div>
+        </div>
+
+        <div data-panel="results" hidden>
+          <div class="grid-results">
+            <div class="card"><div id="results-filter"></div><ul id="results-list" class="list"></ul></div>
+            <div class="card" id="result-detail"><p class="muted" data-i18n="results.select">Seleziona un risultato.</p></div>
+          </div>
+        </div>
+
+        <div data-panel="logs" hidden>
+          <div class="card">
+            <pre id="logs" class="logs"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="dlg-new">
+    <form method="dialog" id="new-form" class="form-grid"></form>
+  </dialog>
+
+  <div id="toast" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -2,12 +2,17 @@ version: "3"
 
 services:
   rfactor2:
+    image: ghcr.io/simonedevkt/dockerrf2:latest
+    # to build locally instead of pulling: docker compose build
     build: .
     restart: always
-    stop_signal: SIGINT
+    # init process (tini) as PID 1: reaps the Wine processes that exit
+    init: true
+    stop_signal: SIGTERM
+    stop_grace_period: 40s
     ports:
-      #VNC
-      - 6080:80
+      #rF2 Server Manager (web interface). 8090 on the host: 8080 is often taken (e.g. by the Steam client)
+      - 8090:8080
       #rFactor2 ports
       - 54297:54297
       - 54297:54297/udp
@@ -15,10 +20,23 @@ services:
       #rFactor2 steam ports
       - 64298:64298/udp
       - 64299:64299/udp
+      #Second server in the same container (the manager's default ports for server 2: the same +10).
+      #For a third server: +20, and so on. Forward them on the router like the ones above.
+      - 54307:54307
+      - 54307:54307/udp
+      - 64307:64307
+      - 64308:64308/udp
+      - 64309:64309/udp
     volumes:
-      - ./Packages:/home/usr/rf2/Packages
-      - /dev/shm:/dev/shm
-      - ./Desktop:/root/Desktop
+      # Server installation (installed content, profiles, results): survives rebuilds. On the first
+      # start Docker initialises it with the content of the image.
+      - rf2-server:/home/usr/rf2
+      # Host folders, configurable in .env (PACKAGES_DIR, MANAGER_DATA_DIR)
+      - ${PACKAGES_DIR:-./Packages}:/home/usr/rf2/Packages
+      - ${MANAGER_DATA_DIR:-./manager-data}:/opt/rf2-manager/data
     environment:
-      VNC_PASSWORD: changeme 
-      RESOLUTION: 1440x720
+      # Password of the manager's web interface (user: admin). Required.
+      MANAGER_PASSWORD: ${MANAGER_PASSWORD:?set MANAGER_PASSWORD in the .env file}
+
+volumes:
+  rf2-server:

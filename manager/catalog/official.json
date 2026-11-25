@@ -1,0 +1,728 @@
+{
+ "source": "rFactor 2 Workshop items (app 365960) published by Studio 397 (creator 76561198328263347), collected on 2026-11-24",
+ "creator": "76561198328263347",
+ "items": [
+  {
+   "id": "2369858782",
+   "title": "eHUD",
+   "kind": "other",
+   "components": [
+    "s397eHUD"
+   ]
+  },
+  {
+   "id": "917386837",
+   "title": "AtlantaMP 2014",
+   "kind": "track",
+   "components": [
+    "AtlantaMP_2014"
+   ]
+  },
+  {
+   "id": "1553094081",
+   "title": "Botniaring",
+   "kind": "track",
+   "components": [
+    "Botniaring_2017"
+   ]
+  },
+  {
+   "id": "1238611586",
+   "title": "Brianza 1966",
+   "kind": "track",
+   "components": [
+    "Brianza_1966"
+   ]
+  },
+  {
+   "id": "2291867462",
+   "title": "Circuit de Spa-Francorchamps",
+   "kind": "track",
+   "components": [
+    "SpaFrancorchamps_2020"
+   ]
+  },
+  {
+   "id": "1716705573",
+   "title": "Formula E Test Circuit",
+   "kind": "track",
+   "components": [
+    "FormulaE_TestCircuit_2020"
+   ]
+  },
+  {
+   "id": "917386941",
+   "title": "Indianapolis 2020",
+   "kind": "track",
+   "components": [
+    "Indianapolis_2020"
+   ]
+  },
+  {
+   "id": "1238604887",
+   "title": "LimeRockPark 2012",
+   "kind": "track",
+   "components": [
+    "LimeRockPark_2021"
+   ]
+  },
+  {
+   "id": "2183562816",
+   "title": "Loch Drummond",
+   "kind": "track",
+   "components": [
+    "LochDrummond_2013"
+   ]
+  },
+  {
+   "id": "1479307545",
+   "title": "Longford 1967",
+   "kind": "track",
+   "components": [
+    "Longford_1967"
+   ]
+  },
+  {
+   "id": "922034184",
+   "title": "Malaysia 2007",
+   "kind": "track",
+   "components": [
+    "Malaysia_2007"
+   ]
+  },
+  {
+   "id": "922034133",
+   "title": "MillsMetro 2011",
+   "kind": "track",
+   "components": [
+    "MillsMetro_2011"
+   ]
+  },
+  {
+   "id": "926662328",
+   "title": "MonteCarlo 1966",
+   "kind": "track",
+   "components": [
+    "MonteCarlo_1966"
+   ]
+  },
+  {
+   "id": "917387048",
+   "title": "Mores 2013",
+   "kind": "track",
+   "components": [
+    "Mores_2013"
+   ]
+  },
+  {
+   "id": "874129742",
+   "title": "NOLA Motorsports Park 2016",
+   "kind": "track",
+   "components": [
+    "NolaMP_2016"
+   ]
+  },
+  {
+   "id": "1737056846",
+   "title": "Nürburgring",
+   "kind": "track",
+   "components": [
+    "Nurburgring_2018"
+   ]
+  },
+  {
+   "id": "922034094",
+   "title": "PalmBeach 2012",
+   "kind": "track",
+   "components": [
+    "PalmBeach_2012"
+   ]
+  },
+  {
+   "id": "2141682966",
+   "title": "Portland International Raceway",
+   "kind": "track",
+   "components": [
+    "Portland_2019"
+   ]
+  },
+  {
+   "id": "922033988",
+   "title": "Portugal 2009",
+   "kind": "track",
+   "components": [
+    "Portugal_2009"
+   ]
+  },
+  {
+   "id": "926662388",
+   "title": "QuebecSuperKart 2011",
+   "kind": "track",
+   "components": [
+    "QuebecSuperKart_2011"
+   ]
+  },
+  {
+   "id": "951986312",
+   "title": "SaoPaulo 2013",
+   "kind": "track",
+   "components": [
+    "SaoPaulo_2013"
+   ]
+  },
+  {
+   "id": "922033738",
+   "title": "Toban RP 2016",
+   "kind": "track",
+   "components": [
+    "TobanRP_2016"
+   ]
+  },
+  {
+   "id": "1107038453",
+   "title": "Zandvoort",
+   "kind": "track",
+   "components": [
+    "Zandvoort_2020"
+   ]
+  },
+  {
+   "id": "922034345",
+   "title": "AC 427SC 1967",
+   "kind": "vehicle",
+   "components": [
+    "AC_427SC_1967"
+   ]
+  },
+  {
+   "id": "1596822282",
+   "title": "Aston Martin Vantage GT3",
+   "kind": "vehicle",
+   "components": [
+    "AstonMartin_Vantage_GT3_2019"
+   ]
+  },
+  {
+   "id": "1596822230",
+   "title": "Audi R8 LMS GT3",
+   "kind": "vehicle",
+   "components": [
+    "Audi_R8LMS_GT3_2018",
+    "Audi_R8LMS_GT3_2019"
+   ]
+  },
+  {
+   "id": "1097230662",
+   "title": "Bentley Continental GT3",
+   "kind": "vehicle",
+   "components": [
+    "Bentley_Continental_GT3_2017",
+    "Bentley_Continental_GT3_2020"
+   ]
+  },
+  {
+   "id": "2883380637",
+   "title": "BMW 330i M Sport",
+   "kind": "vehicle",
+   "components": [
+    "BMW_330_2020"
+   ]
+  },
+  {
+   "id": "1923574682",
+   "title": "BMW M2 CS Racing",
+   "kind": "vehicle",
+   "components": [
+    "BMW_M2_CS_2020"
+   ]
+  },
+  {
+   "id": "2525930688",
+   "title": "BMW M4 Class 1 2021",
+   "kind": "vehicle",
+   "components": [
+    "BMW_M4_Class1_2021"
+   ]
+  },
+  {
+   "id": "2741380074",
+   "title": "BMW M4 GT3",
+   "kind": "vehicle",
+   "components": [
+    "BMW_M4_GT3_2020"
+   ]
+  },
+  {
+   "id": "1596822133",
+   "title": "BMW M6 GT3",
+   "kind": "vehicle",
+   "components": [
+    "BMW_M6_GT3_2018"
+   ]
+  },
+  {
+   "id": "926662201",
+   "title": "Brabham BT20 1966",
+   "kind": "vehicle",
+   "components": [
+    "Brabham_1966"
+   ]
+  },
+  {
+   "id": "1436404980",
+   "title": "Brabham BT44B",
+   "kind": "vehicle",
+   "components": [
+    "Brabham_BT44_1975"
+   ]
+  },
+  {
+   "id": "1097232188",
+   "title": "Callaway Corvette C7 GT3-R",
+   "kind": "vehicle",
+   "components": [
+    "Callaway_Corvette_GT3_2017"
+   ]
+  },
+  {
+   "id": "2846376561",
+   "title": "Caterham Academy 2021",
+   "kind": "vehicle",
+   "components": [
+    "Caterham_Academy_2021"
+   ]
+  },
+  {
+   "id": "922034304",
+   "title": "Chevrolet Camaro GT3 2012",
+   "kind": "vehicle",
+   "components": [
+    "Camaro_2012"
+   ]
+  },
+  {
+   "id": "922034269",
+   "title": "Corvette C6RGT2 2009",
+   "kind": "vehicle",
+   "components": [
+    "C6R_2009"
+   ]
+  },
+  {
+   "id": "917387259",
+   "title": "DallaraDW12 2014",
+   "kind": "vehicle",
+   "components": [
+    "DallaraDW12_2014"
+   ]
+  },
+  {
+   "id": "1238620691",
+   "title": "EVE Historics 1968",
+   "kind": "vehicle",
+   "components": [
+    "Historic Challenge_EVE_1968"
+   ]
+  },
+  {
+   "id": "2103827617",
+   "title": "Ferrari 488 GT3 EVO 2020",
+   "kind": "vehicle",
+   "components": [
+    "Ferrari_488_GT3_2020"
+   ]
+  },
+  {
+   "id": "2843759039",
+   "title": "Ford Focus ST",
+   "kind": "vehicle",
+   "components": [
+    "Focus_BTCC_2020"
+   ]
+  },
+  {
+   "id": "1274267886",
+   "title": "Formula ISI 2012",
+   "kind": "vehicle",
+   "components": [
+    "FISIR2012_2012"
+   ]
+  },
+  {
+   "id": "2523945426",
+   "title": "Formula Pro",
+   "kind": "vehicle",
+   "components": [
+    "FormulaPro_2021"
+   ]
+  },
+  {
+   "id": "951986660",
+   "title": "Formula2 2012",
+   "kind": "vehicle",
+   "components": [
+    "Formula2_2012"
+   ]
+  },
+  {
+   "id": "926662498",
+   "title": "FormulaRenault35 2014",
+   "kind": "vehicle",
+   "components": [
+    "FormulaRenault_35_2014"
+   ]
+  },
+  {
+   "id": "922034382",
+   "title": "Honda Civic BTCC 2013",
+   "kind": "vehicle",
+   "components": [
+    "HondaCivicBTCC_2013"
+   ]
+  },
+  {
+   "id": "2936315802",
+   "title": "Honda Civic Type R BTCC",
+   "kind": "vehicle",
+   "components": [
+    "Honda_Civic_2021"
+   ]
+  },
+  {
+   "id": "933357103",
+   "title": "Howston Dissenter 1974",
+   "kind": "vehicle",
+   "components": [
+    "Howston_DISS_1974"
+   ]
+  },
+  {
+   "id": "917373163",
+   "title": "Howston G4 1968",
+   "kind": "vehicle",
+   "components": [
+    "Howston_G4_1968"
+   ]
+  },
+  {
+   "id": "917387370",
+   "title": "Howston G6 1968",
+   "kind": "vehicle",
+   "components": [
+    "Howston_G6_1968"
+   ]
+  },
+  {
+   "id": "2843759125",
+   "title": "Hyundai i30 Fastback N Performance",
+   "kind": "vehicle",
+   "components": [
+    "Hyundai_i30_2020"
+   ]
+  },
+  {
+   "id": "2804454732",
+   "title": "Infiniti Q50 V37",
+   "kind": "vehicle",
+   "components": [
+    "Q50_BTCC(V37)_2020"
+   ]
+  },
+  {
+   "id": "922034231",
+   "title": "KARTCUP",
+   "kind": "vehicle",
+   "components": [
+    "Kart_cup_2014"
+   ]
+  },
+  {
+   "id": "2331284205",
+   "title": "Ligier JS P217 LMP2",
+   "kind": "vehicle",
+   "components": [
+    "Ligier_JSP217_2020"
+   ]
+  },
+  {
+   "id": "1436407018",
+   "title": "March 761",
+   "kind": "vehicle",
+   "components": [
+    "March_M761_1976"
+   ]
+  },
+  {
+   "id": "1274266562",
+   "title": "Marussia MR01 2012",
+   "kind": "vehicle",
+   "components": [
+    "Marussia_2012"
+   ]
+  },
+  {
+   "id": "1097229192",
+   "title": "McLaren 650S GT3",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_650S_GT3_2017"
+   ]
+  },
+  {
+   "id": "1596821875",
+   "title": "McLaren 720S GT3",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_720S_GT3_2018"
+   ]
+  },
+  {
+   "id": "1515642353",
+   "title": "McLaren M23",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_M23_1975"
+   ]
+  },
+  {
+   "id": "1515650133",
+   "title": "McLaren MP4/13",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_MP4_13_1998"
+   ]
+  },
+  {
+   "id": "1515644900",
+   "title": "McLaren MP4/8",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_MP4_8_1993"
+   ]
+  },
+  {
+   "id": "1737056888",
+   "title": "McLaren Senna GTR",
+   "kind": "vehicle",
+   "components": [
+    "McLaren_Senna_GTR_2019"
+   ]
+  },
+  {
+   "id": "1097232656",
+   "title": "Mercedes AMG GT3",
+   "kind": "vehicle",
+   "components": [
+    "Mercedes_AMG_GT3_2017"
+   ]
+  },
+  {
+   "id": "823946118",
+   "title": "Nissan GT500 2013",
+   "kind": "vehicle",
+   "components": [
+    "Nissan_GT500_2013"
+   ]
+  },
+  {
+   "id": "1411402158",
+   "title": "Norma M30 LMP3",
+   "kind": "vehicle",
+   "components": [
+    "Norma_M30-LMP3_2017"
+   ]
+  },
+  {
+   "id": "1411402194",
+   "title": "Oreca 07 LMP2",
+   "kind": "vehicle",
+   "components": [
+    "Oreca_07_LMP2_2017"
+   ]
+  },
+  {
+   "id": "933467407",
+   "title": "Panoz AIV Roadster 1999",
+   "kind": "vehicle",
+   "components": [
+    "Panoz_AIV_Roadster_1999"
+   ]
+  },
+  {
+   "id": "1872951506",
+   "title": "Porsche 911 GT3 Cup",
+   "kind": "vehicle",
+   "components": [
+    "Porsche_Cup_GT3_2018"
+   ]
+  },
+  {
+   "id": "1596822183",
+   "title": "Porsche 911 GT3 R",
+   "kind": "vehicle",
+   "components": [
+    "Porsche_911_GT3_R_2018"
+   ]
+  },
+  {
+   "id": "2904331050",
+   "title": "Porsche 992 GT3 Cup",
+   "kind": "vehicle",
+   "components": [
+    "Porsche_992_GT3_Cup_2022"
+   ]
+  },
+  {
+   "id": "1097232726",
+   "title": "Radical RXC Turbo GT3",
+   "kind": "vehicle",
+   "components": [
+    "Radical_RXC_GT3_2017"
+   ]
+  },
+  {
+   "id": "950759997",
+   "title": "Radical SR3-RSX",
+   "kind": "vehicle",
+   "components": [
+    "Radical_SR3-RSX_2017"
+   ]
+  },
+  {
+   "id": "926662265",
+   "title": "Renault ClioCup 2010",
+   "kind": "vehicle",
+   "components": [
+    "ClioCup_2010"
+   ]
+  },
+  {
+   "id": "1238702776",
+   "title": "Renault Megane Trophy 2013",
+   "kind": "vehicle",
+   "components": [
+    "Renault_MeganeTrophyII_2013"
+   ]
+  },
+  {
+   "id": "1238627886",
+   "title": "Spark Historics 1968",
+   "kind": "vehicle",
+   "components": [
+    "Historic Challenge_spark_1968"
+   ]
+  },
+  {
+   "id": "2183577229",
+   "title": "Stock Car 2018",
+   "kind": "vehicle",
+   "components": [
+    "SC2018_2018"
+   ]
+  },
+  {
+   "id": "2433676648",
+   "title": "Stock Car 2018x",
+   "kind": "vehicle",
+   "components": [
+    "SC2018X_2018"
+   ]
+  },
+  {
+   "id": "917387475",
+   "title": "StockCar 2015",
+   "kind": "vehicle",
+   "components": [
+    "SC2015_2015"
+   ]
+  },
+  {
+   "id": "1782908881",
+   "title": "Tatuus F.3 T318",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_F3_T318_2018"
+   ]
+  },
+  {
+   "id": "1782909995",
+   "title": "Tatuus F4-T014",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_F4_2018"
+   ]
+  },
+  {
+   "id": "1782911839",
+   "title": "Tatuus FT-50",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_FT-50_2018"
+   ]
+  },
+  {
+   "id": "1940450049",
+   "title": "Tatuus FT-60",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_FT-60_2018"
+   ]
+  },
+  {
+   "id": "1782913069",
+   "title": "Tatuus MSV F3-T016",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_MSV_F3-016_2018"
+   ]
+  },
+  {
+   "id": "1782915348",
+   "title": "Tatuus PM-18",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_PM-18_2018"
+   ]
+  },
+  {
+   "id": "1782916300",
+   "title": "Tatuus USF-17",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_USF-17_2018"
+   ]
+  },
+  {
+   "id": "2559701680",
+   "title": "Tatuus-MSV F3-020",
+   "kind": "vehicle",
+   "components": [
+    "Tatuus_MSV_F3-020_2020"
+   ]
+  },
+  {
+   "id": "2804454717",
+   "title": "Toyota Corolla",
+   "kind": "vehicle",
+   "components": [
+    "Toyota_Corolla_2020"
+   ]
+  },
+  {
+   "id": "804789421",
+   "title": "USF2000 2016",
+   "kind": "vehicle",
+   "components": [
+    "USF2000_2016"
+   ]
+  },
+  {
+   "id": "2883380668",
+   "title": "Vauxhall Astra",
+   "kind": "vehicle",
+   "components": [
+    "Vauxhall_Astra_2020"
+   ]
+  }
+ ]
+}

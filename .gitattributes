@@ -1,0 +1,7 @@
+manager/test/fixtures/* -text
+manager/templates/* -text
+headless/*.sh text eol=lf
+headless/*.exports text eol=lf
+headless/**/*.py text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf

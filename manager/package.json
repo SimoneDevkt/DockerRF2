@@ -1,0 +1,15 @@
+{
+  "name": "rf2-server-manager",
+  "version": "0.1.0",
+  "description": "Web interface to run rFactor 2 dedicated servers on Linux (Wine)",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/"
+  }
+}

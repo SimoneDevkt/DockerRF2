@@ -1,0 +1,17 @@
+[Component]
+Name=Tatuus_MSV_F3-020_2020
+Version=1.14
+Type=2
+Author=Mod Team
+Origin=0
+Category=0
+ID=AAA9999
+URL=www.YourModSite.com
+Desc=Your new mod.
+Date=132719671503200000
+Flags=3158016
+RefCount=4
+Signature=8b4e03931dd6dd588864a1b2d4c1b2b6ba4aedd3b44ef163f0de68f01bc1d038
+MASFile=car-encrypted.mas 48013bd854616b322e91235266f3b18f909862c483bded45b231677e7277c652
+MASFile=car.mas 7b13062ac08d593999a742b127a9b50eeb22fbd846a6a15462033632d20aa554
+

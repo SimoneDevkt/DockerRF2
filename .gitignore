@@ -1,0 +1,11 @@
+# Local working files (notes, server copies, own data): never committed
+/local
+# Created by docker compose / by the manager outside Docker: they hold your content and settings
+# (manager-data contains the server passwords)
+/Packages
+/manager-data
+/manager/data
+node_modules/
+.env
+/headless/build
+__pycache__/

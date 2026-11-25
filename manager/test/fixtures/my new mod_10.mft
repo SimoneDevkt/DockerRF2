@@ -1,0 +1,56 @@
+[Mod]
+Name=My New Mod
+Version=1.0
+Type=0
+Origin=0
+Category=0
+ID=AAA9999
+URL=www.YourModSite.com
+Author=Mod Team
+Date=133150808304100000
+Desc=Your new mod.
+Flags=0
+Signature=457049989e6ee8b7d156cdce4093dd5745a925c2bcb8cb7e1c6f60a4fc5ea378
+RFM=My New Mod_10.mas 35051dab310500ef8aa6d84002a910e7e2cdb3158c1d0c804476f562fb7b3c25
+
+[Component]
+Name=Indianapolis_2020
+Version=1.22
+Type=1
+Author=Mod Team
+Origin=0
+Category=0
+ID=AAA9999
+URL=www.YourModSite.com
+Desc=Your new mod.
+Date=133033950919510000
+Flags=3149840
+Signature=e5e3476822c14d874f1060e29354ca64889ab8efc2bb1644f352924c480cbc59
+MASFile=assetsAnims.mas 65007d9fd4d7fb6c1c32fc11febf25fb41d1e34a86280c722ccf79f153deb394
+MASFile=assetsGMTs.mas a2577c957472a75f68b2ec23a3516b4b7825828c96e26be496f2e3554f580070
+MASFile=assetsMAPs.mas 3321e34303c63e70dbb16932cea82394af9051d6d9d9cbdf5216f2a15684331d
+MASFile=assetsMaterials.mas b31c7bd3ed2a2cb1db89a00c759c54e8bf9d15f9887aabbf93271fb6b03928fd
+MASFile=layout400.mas f0de5de76128d97a8c32ec92e7380bcb3c424fa854e7cbea0f5642e945e7010d
+MASFile=layout500.mas c8c6bdae5d7310dbf9b4d06c6d4ae32fedf842f0b67273df0103c9cd33d61a09
+MASFile=layoutGP.mas 75e5f8c529710e034f7abe725e0e43003143e64a12fc6a07b652ea31056efbfd
+MASFile=layoutGP07.mas a7a317718c9f23a8e4b56703ef1f5a4a85b248e908477400a6effd183d74a2ba
+MASFile=layoutRC.mas 122d22c4351a8044d36d29e2e93863508084c5dcef57423b1962f65c0e5db33b
+MASFile=shared.mas 96e0c84780747a2de00217269a4209f09e7dc858c0842610d0c7a148e4ae9caf
+
+[Component]
+Name=Tatuus_MSV_F3-020_2020
+Version=1.14
+Type=2
+Author=Mod Team
+Origin=0
+Category=0
+ID=AAA9999
+URL=www.YourModSite.com
+Desc=Your new mod.
+Date=132719671503200000
+Flags=3149840
+Signature=8b4e03931dd6dd588864a1b2d4c1b2b6ba4aedd3b44ef163f0de68f01bc1d038
+MASFile=car-encrypted.mas 48013bd854616b322e91235266f3b18f909862c483bded45b231677e7277c652
+MASFile=car.mas 7b13062ac08d593999a742b127a9b50eeb22fbd846a6a15462033632d20aa554
+
+
