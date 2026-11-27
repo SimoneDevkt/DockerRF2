@@ -115,6 +115,13 @@ typedef struct {
   DWORD chat_str_rva, chat_cs_rva;
   DWORD chat_lea_cs_rva, chat_lea_str_rva;
   BYTE chat_lea_cs[7], chat_lea_str[7];
+  /* CPU pacing (Wine): networking thread 0x5c74a0 calls SleepEx(0|1, TRUE) at 0x5c760e (~1000 Hz,
+   * forcing a wineserver IPC round-trip per call because bAlertable=TRUE); main loop spins on
+   * Sleep(0) at 0x4b0ac5. Both are hooked through the IAT, restricted to those exact return RVAs. */
+  DWORD iat_sleepex_rva, net_sleepex_call_rva;
+  BYTE net_sleepex_call[6];
+  DWORD iat_sleep_rva, main_spin_call_rva;
+  BYTE main_spin_call[6];
 } Build;
 
 /* Addresses found with headless/tools/pe_find.py starting from ReconfigureServer (1134: 0x1404adfe0),
@@ -143,6 +150,9 @@ static const Build BUILDS[] = {
     0xb081a0, 0xb081b0,
     0x4a762e, 0x4a763f,
     {0x48, 0x8d, 0x0d, 0x7b, 0x0b, 0x66, 0x00}, {0x48, 0x8d, 0x0d, 0x5a, 0x0b, 0x66, 0x00},
+    /* CPU pacing: SleepEx IAT 0x799398 called at 0x5c760e; Sleep IAT 0x799168 called at 0x4b0ac5 */
+    0x799398, 0x5c760e, {0xff, 0x15, 0x84, 0x1d, 0x1d, 0x00},
+    0x799168, 0x4b0ac5, {0xff, 0x15, 0x9d, 0x86, 0x2e, 0x00},
   },
 };
 
@@ -452,6 +462,65 @@ static LONG CALLBACK so_handler(EXCEPTION_POINTERS *ep) {
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* ---------- CPU pacing (Wine): reduce 1000 Hz alertable SleepEx & Sleep(0) spin ---------- */
+typedef DWORD (WINAPI *sleepex_fn)(DWORD ms, BOOL alertable);
+typedef VOID (WINAPI *sleep_fn)(DWORD ms);
+static sleepex_fn g_sleepex_orig;
+static sleep_fn g_sleep_orig;
+static uintptr_t g_net_sleepex_ret;
+static uintptr_t g_main_spin_ret;
+static DWORD g_net_sleep_ms = 5;
+
+static DWORD WINAPI sleepex_hook(DWORD ms, BOOL alertable) {
+  if ((uintptr_t)__builtin_return_address(0) == g_net_sleepex_ret && ms <= 1)
+    ms = g_net_sleep_ms;
+  return g_sleepex_orig(ms, alertable);
+}
+
+static VOID WINAPI sleep_hook(DWORD ms) {
+  if ((uintptr_t)__builtin_return_address(0) == g_main_spin_ret && ms == 0)
+    ms = 1;
+  g_sleep_orig(ms);
+}
+
+static int patch_iat(DWORD iat_rva, void *expect, void *replacement, void **orig_out) {
+  void **slot = (void **)(g_base + iat_rva);
+  if (*slot != expect) return 0;
+  DWORD old;
+  if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) return 0;
+  *orig_out = *slot;
+  *slot = replacement;
+  VirtualProtect(slot, sizeof(void *), old, &old);
+  return 1;
+}
+
+static void pacing_install(void) {
+  HMODULE k32 = GetModuleHandleA("kernel32.dll");
+  if (!k32) return;
+  char v[16];
+  long net_ms = 5;
+  if (GetEnvironmentVariableA("RF2HOOK_NET_SLEEP_MS", v, sizeof v)) {
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e != v && n >= 0 && n <= 50) net_ms = n;
+  }
+  if (net_ms > 0 && check_bytes("net_sleepex", g_build->net_sleepex_call_rva, g_build->net_sleepex_call, 6)) {
+    void *fn = (void *)GetProcAddress(k32, "SleepEx");
+    g_net_sleep_ms = (DWORD)net_ms;
+    g_net_sleepex_ret = g_base + g_build->net_sleepex_call_rva + 6;
+    if (fn && patch_iat(g_build->iat_sleepex_rva, fn, (void *)sleepex_hook, (void **)&g_sleepex_orig))
+      logf_("CPU pacing: net thread SleepEx(0|1, TRUE) -> %lu ms", (unsigned long)g_net_sleep_ms);
+  }
+  int nospin = 1;
+  if (GetEnvironmentVariableA("RF2HOOK_MAIN_NOSPIN", v, sizeof v) && v[0] == '0') nospin = 0;
+  if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6)) {
+    void *fn = (void *)GetProcAddress(k32, "Sleep");
+    g_main_spin_ret = g_base + g_build->main_spin_call_rva + 6;
+    if (fn && patch_iat(g_build->iat_sleep_rva, fn, (void *)sleep_hook, (void **)&g_sleep_orig))
+      logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+  }
+}
+
 static void install(void) {
   char off[8];
   AddVectoredExceptionHandler(1, so_handler);
@@ -464,6 +533,7 @@ static void install(void) {
   if (!g_build) return;
   logf_("build %s recognised, base %p", g_build->name, (void *)g_base);
   cmd_install(); /* control channel, only with RF2HOOK_CTL_PORT */
+  pacing_install();
 
   parse_events();
   if (g_nevents == 0) {

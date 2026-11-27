@@ -3,7 +3,7 @@
 What this project relies on: behaviour of the rFactor 2 dedicated server verified on a running server,
 the reverse-engineered pieces (WebUI REST API, mod format, internal functions) and how the `rf2hook`
 DLL works. Unless stated otherwise everything refers to **build 1134** (`rFactor2 Dedicated.exe`,
-PE timestamp `0x655b80d6`, SizeOfImage `0x411b000`) running under **Wine 5.0 on Ubuntu 20.04**.
+PE timestamp `0x655b80d6`, SizeOfImage `0x411b000`) running under **Wine 10.0 staging-tkg (WoW64, esync/fsync) on Debian 12 (`bookworm-slim`)** (originally analysed under Wine 5.0 on Ubuntu 20.04).
 
 Static analysis results are marked as such; addresses are RVAs of build 1134 unless noted.
 
@@ -173,6 +173,8 @@ Environment variables:
 | `RF2HOOK_CTL_PORT`, `RF2HOOK_CTL_TOKEN` | control channel |
 | `RF2HOOK_LOG` | log file name in `UserData/Log/` (default `rf2hook.log`) |
 | `RF2HOOK_JAR` | WebUI jar path instead of `Bin/rFactor2.jar` (several servers) |
+| `RF2HOOK_NET_SLEEP_MS` | minimum `SleepEx` interval in ms for the ISI networking thread (`0x5c760e`, default `5`; `0` disables) |
+| `RF2HOOK_MAIN_NOSPIN` | replace the main loop `Sleep(0)` spin-wait (`0x4b0ac5`) with `Sleep(1)` (default `1`; `0` disables) |
 | `RF2HOOK_PROFILE=<s>` | allocation profiler (diagnostics only) |
 | `RF2HOOK_OFF=1` | proxy only |
 
@@ -220,6 +222,26 @@ answer `ok` or `err <reason>`:
 Commands go to the dispatcher; the chat waits up to 3 s for the previous message to be sent. The DLL
 checks the bytes of the two `lea` instructions that reference the chat globals. Kick and ban are
 verified with real clients; `move_up`/`move_down` (grid) are not yet.
+
+### CPU pacing (Wine)
+
+Under Wine without kernel-side NT synchronization, two tight loops in build 1134 generate most of the
+idle CPU load and `wineserver` IPC traffic:
+
+- **ISI networking thread (`0x5c74a0`)**: calls `SleepEx(0|1, TRUE)` at `0x5c760e` (~1000 Hz, threshold
+  `1/8192 s`). Because `bAlertable = TRUE`, every call forces a `wineserver` IPC round-trip in Wine.
+  The DLL hooks `KERNEL32!SleepEx` via the IAT (`0x799398`), restricted to return address `0x5c7614`,
+  and raises `ms <= 1` to `RF2HOOK_NET_SLEEP_MS` (default `5` ms, i.e. 200 Hz, keeping `bAlertable`
+  unchanged).
+- **Main 400 Hz simulation loop (`0x4b092c`–`0x4b0b1a`)**: paces ticks at `tick_count / 400.0` using
+  `Sleep(remaining_ms - 0.499)` (`0x4b0a8e`) followed by a `Sleep(0)` spin-wait (`0x4b0ac5`). The DLL
+  hooks `KERNEL32!Sleep` via the IAT (`0x799168`), restricted to return address `0x4b0acb`, turning
+  `Sleep(0)` into `Sleep(1)` (`RF2HOOK_MAIN_NOSPIN=1`). The 400 Hz clock itself is left untouched.
+
+Combined with Kron4ek **Wine 10.0 staging-tkg** (`WINEESYNC=1`, `WINEFSYNC=1`), idle CPU on WSL 2
+(kernel 5.15, `esync`) dropped from **35.5%** (20.6% dedicated + 14.9% `wineserver` on Wine 5.0) to
+**18.9%** (14.3% dedicated + 4.6% `wineserver`, with `wineserver` down 70%). On Linux VPS hosts with
+kernel >= 5.16, `fsync` activates automatically.
 
 ## Several servers on one installation
 
