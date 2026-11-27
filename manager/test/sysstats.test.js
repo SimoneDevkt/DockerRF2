@@ -20,7 +20,9 @@ test('/proc parsers', () => {
     { total: 16339264 * 1024, available: 13781392 * 1024 });
 });
 
-test('ProcessSampler: CPU between two readings and resident memory', async () => {
+test('ProcessSampler: CPU between two readings and resident memory', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
   const proc = path.join(root, 'proc');
   await fs.mkdir(path.join(proc, '18'), { recursive: true });
   await fs.writeFile(path.join(proc, '18', 'stat'), statLine(1000));
@@ -29,14 +31,16 @@ test('ProcessSampler: CPU between two readings and resident memory', async () =>
   const first = await s.sample();
   assert.equal(first.cpu, null); // a second reading is needed
   assert.equal(first.rss, 512 * 2 ** 20);
-  s.prev.at -= 2000; // two seconds ago
+  now += 2000;
   await fs.writeFile(path.join(proc, '18', 'stat'), statLine(1100)); // +1 s of CPU in 2 s
   const second = await s.sample();
-  assert.ok(Math.abs(second.cpu - 50) < 2, `cpu ${second.cpu}`);
+  assert.equal(second.cpu, 50);
   assert.equal(await new ss.ProcessSampler(99, { proc }).sample(), null); // process ended
 });
 
-test('SystemSampler: cgroup v1 and v2', async () => {
+test('SystemSampler: cgroup v1 and v2', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
   const meminfo = path.join(root, 'meminfo');
   await fs.writeFile(meminfo, 'MemTotal: 2048 kB\nMemAvailable: 1024 kB\n');
   const v1 = path.join(root, 'cg1');
@@ -49,9 +53,9 @@ test('SystemSampler: cgroup v1 and v2', async () => {
   const a = await s1.sample();
   assert.equal(a.container.memory, 854564864 - 281182208); // like "docker stats"
   assert.deepEqual(a.host, { total: 2048 * 1024, available: 1024 * 1024 });
-  s1.prev.at -= 1000;
+  now += 1000;
   await fs.writeFile(path.join(v1, 'cpuacct', 'cpuacct.usage'), '3000000000\n'); // 2 s of CPU in 1 s
-  assert.ok(Math.abs((await s1.sample()).container.cpu - 200) < 5);
+  assert.equal((await s1.sample()).container.cpu, 200);
 
   const v2 = path.join(root, 'cg2');
   await fs.mkdir(v2);

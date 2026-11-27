@@ -69,6 +69,40 @@ volume `rf2-server` and survives rebuilds. The manager settings live in `./manag
 | `RF2_MODMGR_WRAPPER` | `xvfb-run -a -s "-screen 0 640x480x8"` | Temporary X display for ModMgr |
 | `RF2_STEAMCMD` | `steamcmd` | steamcmd command (Workshop and server update) |
 | `RF2_7Z` | `7z` | 7-Zip command (uploaded archives) |
+| `RF2_DIAGNOSTICS` | `0` | Set to `1` to collect performance diagnostics every 15 seconds |
+
+## Performance diagnostics
+
+Set `RF2_DIAGNOSTICS=1` in the test deployment's `.env` (Compose) or the manager environment. With
+Compose, `docker compose up -d --build` builds the checkout and applies the setting. Read the latest
+snapshot through the manager's existing authentication. `curl` prompts for the manager password.
+
+```bash
+curl -fsS -u admin http://127.0.0.1:8090/api/system
+curl -fsS -u admin http://127.0.0.1:8090/api/diagnostics
+```
+
+| Field | Interpretation |
+| --- | --- |
+| `/api/system` → `cpuCapacity` | `affinity` counts logical CPUs available to the manager. `quotaCores` is the smallest CPU quota visible in the cgroup hierarchy, expressed in logical CPUs and possibly fractional. `effectiveCores` is the lower of the two when a quota is visible. `quotaReadable=false` means the capacity uses affinity alone. Limits above the mounted hierarchy may be hidden. |
+| `manager.cpu`, `dedicated.cpu`, `linux.wineserver.processes[].cpu`, thread `cpu` | Interval average, with `100` equal to one logical CPU. `cpuSeconds` is cumulative; subtract readings for a benchmark. The dedicated is identified by its Linux process name or Wine's first argument. If a launcher stays alive, diagnostics can locate a unique dedicated in its process group. Wine CPU is reported separately for the PID namespace and can be shared by instances. |
+| `rssBytes`, `pssBytes`, `threads`, `cpusAllowed` | Resident and proportional memory in bytes, up to 256 threads sampled per dedicated, the eight busiest in the response, and the Linux affinity list. `threads.listed` and `threads.sampled` show coverage. |
+| `instances[].poll` | Batches started concurrently (`inFlight`, `peakInFlight`), completed batches and last duration. Each REST endpoint reports counters since manager start, last duration and percentiles over its latest 120 successful requests. Durations in milliseconds include receiving and reading the response. |
+| `manager.eventLoopDelay` | Event-loop delay histogram percentiles in milliseconds since the previous snapshot. Node samples at 20 ms resolution, so an idle loop typically reads around 20 ms. `intervalMs` measures the time between sample starts, and `sampleMs` measures the snapshot collection time. |
+| `linux.throttling`, `linux.memoryEvents`, `linux.pressure` | Cumulative periods, throttled periods and microseconds, cgroup v2 memory events, and PSI. PSI reports percentages for the last 10, 60 and 300 seconds and cumulative `totalUsec`. The scope is the cgroup where available or the Linux system otherwise. |
+
+The first reading and a newly observed PID need a second sample for CPU rates. Unavailable Linux data,
+including PSS or pressure when the kernel does not expose it, is represented by `null`. Ordinary
+polling does not scan threads or memory maps. Set `RF2_DIAGNOSTICS=0` and restart the manager to stop
+collecting diagnostics and disable `/api/diagnostics`.
+
+For a baseline, use the same server build, track, mod, session and client load for each run. Record the
+host, commit, image, Wine version, CPU quota and affinity. After loading has settled, collect the
+total via `docker stats` and compare cumulative CPU time over the same 30-minute window, first idle
+and then with clients. On native Windows use the delta of `CPU(s)` from `Get-Process` for the same
+dedicated executable. Compare diagnostics off and on to account for the sampler's cost. To evaluate a
+change during a race, compare the polling percentiles and independently collect multiplayer latency
+or jitter from clients. The REST timings measure the WebUI round trip.
 
 ## How the server is started
 

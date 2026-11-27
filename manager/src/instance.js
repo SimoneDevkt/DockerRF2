@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { Rf2Api } from './rf2Api.js';
 import { TraceChatReader, pruneTraceFiles } from './tracechat.js';
 import { ProcessSampler } from './sysstats.js';
+import { POLL_ENDPOINTS, PollMetrics } from './perfstats.js';
 
 const IS_WINDOWS = process.platform === 'win32';
 const LOG_LINES = 2000;
@@ -33,7 +34,7 @@ const HTTP_DUMP = /^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) \S+ HTTP\/1\.\
 export const isOutputNoise = line => !line.trim() || JVM_NOISE.test(line) || HTTP_DUMP.test(line.trim());
 
 export class Instance extends EventEmitter {
-  constructor(config) {
+  constructor(config, { diagnostics = false } = {}) {
     super();
     this.config = config;
     this.status = 'stopped'; // stopped | starting | running | stopping | crashed
@@ -46,6 +47,8 @@ export class Instance extends EventEmitter {
     this.lastError = null;
     this.lastErrorEn = null;
     this.wantRunning = false;
+    this.pollWork = Promise.resolve();
+    this.pollMetrics = diagnostics ? new PollMetrics() : null;
     // Profile to copy if the instance's one does not exist yet (index.js: another server on the
     // same installation). Returns the profile name or null.
     this.profileTemplate = async () => null;
@@ -183,6 +186,8 @@ export class Instance extends EventEmitter {
   async launch() {
     const c = this.config;
     this.setStatus('starting');
+    // Let the previous run finish reading its log before resetting it for this run.
+    await this.pollWork;
     await validateInstallDir(c.installDir);
     // with a build the DLL does not know, the server would exit at once without explanation
     await assertSupportedBuild(c.installDir);
@@ -270,7 +275,7 @@ export class Instance extends EventEmitter {
       env,
     });
     this.proc = proc;
-    this.sampler = new ProcessSampler(proc.pid);
+    this.sampler = new ProcessSampler(proc.pid, { dedicated: true });
     this.usage = null;
 
     const pipe = (stream, name) => {
@@ -293,29 +298,33 @@ export class Instance extends EventEmitter {
     proc.on('exit', (code, signal) => this.onExit(code, signal));
     this.startPolling();
     if (c.traceChat !== false) {
-      this.traceReader = new TraceChatReader(logDir, { since: this.startedAt, profile: c.profile, onMessage: m => this.onPlayerChat(m) }).start();
+      this.traceReader = new TraceChatReader(logDir, {
+        since: this.startedAt,
+        profile: c.profile,
+        onMessage: m => { if (this.proc === proc && this.wantRunning) this.onPlayerChat(m); },
+      }).start();
     }
   }
 
   // New lines of UserData/Log/rf2hook-<profile>.log (written by the DLL) into the instance log.
-  async readHookLog() {
-    if (!this.headless) return;
+  async readHookLog(signal) {
+    if (!this.headless || signal?.aborted) return;
     let text;
     try {
-      text = await fs.readFile(path.join(this.config.installDir, 'UserData', 'Log', this.hookLogName), 'utf8');
+      text = await fs.readFile(path.join(this.config.installDir, 'UserData', 'Log', this.hookLogName), { encoding: 'utf8', signal });
     } catch { return; }
+    if (signal?.aborted) return;
     const lines = text.split(/\r?\n/).filter(Boolean);
     for (const l of lines.slice(this.hookLogLines)) this.log(l, 'rf2hook');
     this.hookLogLines = lines.length;
   }
 
   onExit(code, signal) {
-    this.readHookLog().catch(() => {});
+    this.pollWork = this.stopPolling().then(() => this.readHookLog()).catch(() => {});
     this.log(L(`Processo terminato (code=${code}, signal=${signal})`, `Process ended (code=${code}, signal=${signal})`));
     this.proc = null;
     this.sampler = null;
     this.usage = null;
-    this.stopPolling();
     this.traceReader?.stop();
     this.traceReader = null;
     this.live = { sessionInfo: null, standings: [], chat: [] };
@@ -335,8 +344,10 @@ export class Instance extends EventEmitter {
   async stop() {
     clearTimeout(this.restartTimer);
     this.wantRunning = false;
+    const polling = this.stopPolling();
+    this.traceReader?.stop();
     const proc = this.proc;
-    if (!proc) { this.setStatus('stopped'); return; }
+    if (!proc) { this.setStatus('stopped'); await polling; return; }
     this.setStatus('stopping');
     this.log(L('Arresto in corso', 'Stopping'));
     const exited = new Promise(resolve => proc.once('exit', resolve));
@@ -351,6 +362,7 @@ export class Instance extends EventEmitter {
     const timer = setTimeout(() => { this.log(L('Arresto forzato', 'Forced stop')); killTree(proc.pid, true); }, STOP_GRACE_MS);
     await exited;
     clearTimeout(timer);
+    await polling;
   }
 
   async restart() {
@@ -408,44 +420,69 @@ export class Instance extends EventEmitter {
 
   startPolling() {
     this.stopPolling();
-    const startedAt = Date.now();
+    const controller = new AbortController();
+    this.pollController = controller;
+    const { signal } = controller;
+    const startedAt = performance.now();
     let warned = false;
     const tick = async () => {
-      if (!warned && this.status === 'starting' && Date.now() - startedAt > STARTUP_WARN_MS) {
+      if (signal.aborted) return;
+      if (!warned && this.status === 'starting' && performance.now() - startedAt > STARTUP_WARN_MS) {
         warned = true;
         this.setError(L('La WebUI non risponde: il server potrebbe essere bloccato o in errore', 'The WebUI does not answer: the server may be stuck or failing'));
         this.log(L(`${this.lastError} (controlla i messaggi rf2hook qui sopra, UserData/Log/trace_*.txt e UserData/CmpReport.txt)`,
           `${this.lastErrorEn} (check the rf2hook messages above, UserData/Log/trace_*.txt and UserData/CmpReport.txt)`));
         this.emit('status', this.snapshot());
       }
-      // DLL messages (start, events added to the list): small file, read again at every round
-      this.readHookLog().catch(() => {});
-      // CPU and memory of the server process (also while loading, when the WebUI is silent)
-      this.usage = (await this.sampler?.sample().catch(() => null)) ?? this.usage;
-      try {
-        const api = this.api;
-        const [sessionInfo, standings, chat] = await Promise.all([
-          api.sessionInfo(), api.standings(), api.chat().catch(() => []),
-        ]);
-        this.serverChat = Array.isArray(chat) ? chat : [];
-        this.live = { sessionInfo, standings: standings ?? [], chat: this.mergedChat(), usage: this.usage };
-        this.emit('live', this.live);
-        if (this.status === 'starting' || this.status === 'crashed') {
-          await this.readHookLog().catch(() => {});
-          this.setError(null);
-          this.setStatus('running');
-        }
-      } catch {
+      if (signal.aborted) return;
+      // Refresh logs and resource usage even while the WebUI is still loading.
+      const [usage] = await Promise.all([
+        this.sampler?.sample().catch(() => null),
+        this.readHookLog(signal).catch(() => {}),
+      ]);
+      if (signal.aborted) return;
+      this.usage = usage ?? this.usage;
+
+      const api = this.api;
+      const call = name => api[name]({ signal });
+      const [session, standings, chat] = this.pollMetrics
+        ? await this.pollMetrics.run(call)
+        : await Promise.allSettled(POLL_ENDPOINTS.map(call));
+      if (signal.aborted) return;
+      if (session.status === 'rejected' || standings.status === 'rejected') {
         // WebUI not ready yet (track loading) or unreachable: at least send the CPU and RAM usage
         if (this.usage) { this.live = { ...this.live, usage: this.usage }; this.emit('live', this.live); }
+        return;
+      }
+      this.serverChat = Array.isArray(chat.value) ? chat.value : [];
+      this.live = { sessionInfo: session.value, standings: standings.value ?? [], chat: this.mergedChat(), usage: this.usage };
+      this.emit('live', this.live);
+      if (this.status === 'starting' || this.status === 'crashed') {
+        await this.readHookLog(signal).catch(() => {});
+        if (signal.aborted) return;
+        this.setError(null);
+        this.setStatus('running');
       }
     };
-    this.pollTimer = setInterval(tick, POLL_MS);
+    const schedule = () => {
+      if (signal.aborted) return;
+      this.pollTimer = setTimeout(async () => {
+        // A previous run may still be finishing an aborted cycle or reading its final log.
+        const work = this.pollWork.then(tick).catch(() => {});
+        this.pollWork = work;
+        await work;
+        schedule();
+      }, POLL_MS);
+    };
+    schedule();
   }
 
   stopPolling() {
-    clearInterval(this.pollTimer);
+    clearTimeout(this.pollTimer);
     this.pollTimer = null;
+    this.pollController?.abort();
+    this.pollController = null;
+    return this.pollWork;
   }
 }
 

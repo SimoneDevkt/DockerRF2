@@ -37,6 +37,7 @@ services:
     environment:
       # Password of the manager's web interface (user: admin). Required.
       MANAGER_PASSWORD: ${MANAGER_PASSWORD:?set MANAGER_PASSWORD in the .env file}
+      RF2_DIAGNOSTICS: ${RF2_DIAGNOSTICS:-0}
 
 volumes:
   rf2-server:

@@ -21,25 +21,29 @@ export class Rf2Api {
   }
 
   // raw=true sends the body as is (the original UI does $http.post(url, "text") for the chat).
-  async request(method, path, body, { raw = false } = {}) {
+  async request(method, path, body, { raw = false, signal } = {}) {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
     const res = await fetch(this.base + path, {
       method,
       // Verified: some endpoints (e.g. GET /rest/chat/) do not declare @Produces and with "Accept: */*"
       // RESTEasy picks application/octet-stream and fails (NoMessageBodyWriterFoundFailure).
       headers: { accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: body === undefined ? undefined : raw ? String(body) : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    if (!res.ok) throw new Error(`rF2 ${method} ${path}: HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`rF2 ${method} ${path}: HTTP ${res.status}`);
+    }
     const text = await res.text();
     if (!text) return null;
     try { return JSON.parse(text); } catch { return text; }
   }
 
-  sessionInfo() { return this.request('GET', '/rest/watch/sessionInfo'); }
-  standings() { return this.request('GET', '/rest/watch/standings'); }
+  sessionInfo(options) { return this.request('GET', '/rest/watch/sessionInfo', undefined, options); }
+  standings(options) { return this.request('GET', '/rest/watch/standings', undefined, options); }
   // Last 50 messages received by the server: [{message, timestamp}]. Works only with Accept JSON.
-  chat() { return this.request('GET', '/rest/chat/'); }
+  chat(options) { return this.request('GET', '/rest/chat/', undefined, options); }
   // Verified live: plain text body, 204 answer. Drivers receive the message but it is NOT added
   // to the history returned by chat(): the manager keeps track of the sent messages itself.
   sendChat(message) { return this.request('POST', '/rest/chat/', message, { raw: true }); }

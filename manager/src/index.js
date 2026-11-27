@@ -17,6 +17,7 @@ import * as events from './events.js';
 import * as upload from './upload.js';
 import { ServerUpdater } from './serverupdate.js';
 import { SystemSampler } from './sysstats.js';
+import { DiagnosticSampler, PERF_INTERVAL_MS } from './perfstats.js';
 import { removeComponent, removeMod } from './remove.js';
 import { L, errEn, textEn } from './i18n.js';
 
@@ -39,6 +40,7 @@ const updater = new ServerUpdater();
 const eventStore = new events.EventStore(DATA_DIR);
 const instances = new Map();
 const sseClients = new Set();
+const diagnostics = process.env.RF2_DIAGNOSTICS === '1' ? new DiagnosticSampler() : null;
 
 function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -46,7 +48,7 @@ function broadcast(event, data) {
 }
 
 function attach(cfg) {
-  const inst = new Instance(cfg);
+  const inst = new Instance(cfg, { diagnostics: !!diagnostics });
   inst.on('status', s => broadcast('status', s));
   inst.on('live', live => broadcast('live', { id: cfg.id, ...live }));
   inst.on('log', entry => broadcast('log', { id: cfg.id, ...entry }));
@@ -231,9 +233,18 @@ let systemStats = null;
 const sampleSystem = async () => {
   systemStats = await systemSampler.sample().catch(() => null);
   if (systemStats) broadcast('system', systemStats);
+  setTimeout(sampleSystem, 5000).unref();
 };
-setInterval(sampleSystem, 5000).unref();
+setTimeout(sampleSystem, 5000).unref();
 route('GET', '/api/system', () => systemStats ?? {});
+
+let diagnosticsSnapshot = null;
+async function sampleDiagnostics() {
+  const snapshot = await diagnostics.sample([...instances.values()]).catch(() => null);
+  if (snapshot) diagnosticsSnapshot = snapshot;
+  setTimeout(sampleDiagnostics, PERF_INTERVAL_MS).unref();
+}
+if (diagnostics) route('GET', '/api/diagnostics', () => diagnosticsSnapshot ?? { sampling: true });
 
 route('POST', '/api/instances', async ({ body }) => {
   await rf2.validateInstallDir(body.installDir ?? '').catch(fail(400));
@@ -721,10 +732,12 @@ for (const dir of new Set([...instances.values()].map(i => i.config.installDir))
 
 server.listen(PORT, HOST, () => {
   console.log(`rF2 Server Manager on http://${HOST}:${PORT}${PASSWORD ? ' (Basic Auth enabled)' : ''}`);
+  if (diagnostics) sampleDiagnostics();
 });
 
 async function shutdown() {
   console.log('Stopping the servers...');
+  diagnostics?.close();
   await Promise.allSettled([...instances.values()].map(i => i.stop()));
   process.exit(0);
 }
