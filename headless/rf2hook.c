@@ -469,11 +469,15 @@ static sleepex_fn g_sleepex_orig;
 static sleep_fn g_sleep_orig;
 static uintptr_t g_net_sleepex_ret;
 static uintptr_t g_main_spin_ret;
-static DWORD g_net_sleep_ms = 5;
+static DWORD g_net_sleep_ms = 50;
 
 static DWORD WINAPI sleepex_hook(DWORD ms, BOOL alertable) {
-  if ((uintptr_t)__builtin_return_address(0) == g_net_sleepex_ret && ms <= 1)
+  if ((uintptr_t)__builtin_return_address(0) == g_net_sleepex_ret && ms <= 1) {
     ms = g_net_sleep_ms;
+    /* In this dedicated-server loop the alertable wait is only pacing.
+     * APC delivery is not required, and FALSE avoids alertable-wait IPC under Wine. */
+    alertable = FALSE;
+  }
   return g_sleepex_orig(ms, alertable);
 }
 
@@ -498,7 +502,7 @@ static void pacing_install(void) {
   HMODULE k32 = GetModuleHandleA("kernel32.dll");
   if (!k32) return;
   char v[16];
-  long net_ms = 5;
+  long net_ms = 50;
   if (GetEnvironmentVariableA("RF2HOOK_NET_SLEEP_MS", v, sizeof v)) {
     char *e;
     long n = strtol(v, &e, 10);
@@ -509,7 +513,7 @@ static void pacing_install(void) {
     g_net_sleep_ms = (DWORD)net_ms;
     g_net_sleepex_ret = g_base + g_build->net_sleepex_call_rva + 6;
     if (fn && patch_iat(g_build->iat_sleepex_rva, fn, (void *)sleepex_hook, (void **)&g_sleepex_orig))
-      logf_("CPU pacing: net thread SleepEx(0|1, TRUE) -> %lu ms", (unsigned long)g_net_sleep_ms);
+      logf_("CPU pacing: net thread SleepEx(0|1, FALSE/TRUE) -> %lu ms, alertable disabled", (unsigned long)g_net_sleep_ms);
   }
   int nospin = 1;
   if (GetEnvironmentVariableA("RF2HOOK_MAIN_NOSPIN", v, sizeof v) && v[0] == '0') nospin = 0;

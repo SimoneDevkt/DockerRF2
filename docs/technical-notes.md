@@ -173,7 +173,7 @@ Environment variables:
 | `RF2HOOK_CTL_PORT`, `RF2HOOK_CTL_TOKEN` | control channel |
 | `RF2HOOK_LOG` | log file name in `UserData/Log/` (default `rf2hook.log`) |
 | `RF2HOOK_JAR` | WebUI jar path instead of `Bin/rFactor2.jar` (several servers) |
-| `RF2HOOK_NET_SLEEP_MS` | minimum `SleepEx` interval in ms for the ISI networking thread (`0x5c760e`, default `5`; `0` disables) |
+| `RF2HOOK_NET_SLEEP_MS` | minimum `SleepEx` interval in ms for the ISI networking thread (`0x5c760e`, default `50`; `0` disables) |
 | `RF2HOOK_MAIN_NOSPIN` | replace the main loop `Sleep(0)` spin-wait (`0x4b0ac5`) with `Sleep(1)` (default `1`; `0` disables) |
 | `RF2HOOK_PROFILE=<s>` | allocation profiler (diagnostics only) |
 | `RF2HOOK_OFF=1` | proxy only |
@@ -230,9 +230,9 @@ idle CPU load and `wineserver` IPC traffic:
 
 - **ISI networking thread (`0x5c74a0`)**: calls `SleepEx(0|1, TRUE)` at `0x5c760e` (~1000 Hz, threshold
   `1/8192 s`). Because `bAlertable = TRUE`, every call forces a `wineserver` IPC round-trip in Wine.
-  The DLL hooks `KERNEL32!SleepEx` via the IAT (`0x799398`), restricted to return address `0x5c7614`,
-  and raises `ms <= 1` to `RF2HOOK_NET_SLEEP_MS` (default `5` ms, i.e. 200 Hz, keeping `bAlertable`
-  unchanged).
+  The DLL hooks `KERNEL32!SleepEx` via the IAT (`0x799398`), restricted to return address `0x5c7614`.
+  It raises `ms <= 1` to `RF2HOOK_NET_SLEEP_MS` (default `50` ms, i.e. 20 Hz) and changes this ISI wait
+  to non-alertable. Other `SleepEx` calls remain unchanged, and the 400 Hz simulation clock is untouched.
 - **Main 400 Hz simulation loop (`0x4b092c`–`0x4b0b1a`)**: paces ticks at `tick_count / 400.0` using
   `Sleep(remaining_ms - 0.499)` (`0x4b0a8e`) followed by a `Sleep(0)` spin-wait (`0x4b0ac5`). The DLL
   hooks `KERNEL32!Sleep` via the IAT (`0x799168`), restricted to return address `0x4b0acb`, turning
@@ -242,6 +242,23 @@ Combined with Kron4ek **Wine 10.0 staging-tkg** (`WINEESYNC=1`, `WINEFSYNC=1`), 
 (kernel 5.15, `esync`) dropped from **35.5%** (20.6% dedicated + 14.9% `wineserver` on Wine 5.0) to
 **18.9%** (14.3% dedicated + 4.6% `wineserver`, with `wineserver` down 70%). On Linux VPS hosts with
 kernel >= 5.16, `fsync` activates automatically.
+
+### Thread and JVM profiling (zero vehicles)
+
+A stable 1134 sample with zero vehicles showed 87 dedicated-process threads: 34 blocked in
+`__x64_sys_poll`, 32 in `__x64_sys_ppoll`, 3 in `core_sys_select`, 1 in `pipe_read`, and 1 in
+`futex_wait_queue_me`; 66/87 threads (75.86%) were therefore blocked in poll/ppoll. The dedicated
+process used 22.9% CPU and `wineserver` 12.8% in that sample. The busiest dedicated thread used
+9.3%, while the next busiest used 3.9%; no repeated short timer loop was visible outside the known
+ISI and main-loop hooks.
+
+The embedded JVM is not a separate Linux process: it runs inside the Win64 dedicated process. `/proc`
+therefore cannot distinguish JVM or Jetty threads from Wine/native threads by name or PID. A
+separate JVM/Jetty CPU breakdown needs JVM-native tooling attached to the embedded runtime or an
+instrumented build. Removing the JVM is not a safe CPU optimization in the current implementation,
+because the manager depends on the WebUI REST and the server may require the OSGi/Jetty bundle for
+session and control behavior. The raw snapshot is retained in
+`local/cpu-benchmark-mwyzt40d/thread-profile-2026-11-30.json`.
 
 ## Several servers on one installation
 
@@ -360,7 +377,7 @@ Implementation: [`manager/src/modbuilder.js`](../manager/src/modbuilder.js).
 +port +dedpass= +gamename +nowindow +multiple +nosound +highprio +procmask= +plrfile= +vmod= +password
 +hash= +multiplayer +connect +ui=NONE|CONSOLE|WIN32 +trace=<level>`.
 
-**Voting / admin commands** (`POST /rest/multiplayer/sendcommand/{command}`, body `{"args":[…]}`;
+**Voting / admin commands** (`POST /rest/multiplayer/sendcommand/{command}`, body `{"args":[…]`;
 effective only from a game client): `VOTE_MECH_VOTE_YES, VOTE_MECH_VOTE_NO, VOTE_MECH_NEXT_SESSION,
 VOTE_MECH_STRAIGHT_TO_RACE, VOTE_MECH_NEXT_EVENT, VOTE_MECH_SPECIFIC_EVENT, VOTE_MECH_RESTART_RACE,
 VOTE_MECH_RESTART_WARMUP1, VOTE_MECH_RESTART_WARMUP2, VOTE_MECH_RESTART_EVENT, VOTE_MECH_ADD_AI,
