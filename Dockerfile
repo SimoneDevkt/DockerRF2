@@ -6,16 +6,14 @@ COPY headless /src/headless
 RUN sh /src/headless/build.sh /out
 
 # ---- Server: rFactor 2 Dedicated under Wine, no desktop or VNC ----
-# Debian 12 (bookworm-slim) with Kron4ek Wine 10.0 staging-tkg (WoW64, esync + fsync).
-# Uses fsync on Linux >= 5.16 and esync on older kernels, cutting wineserver IPC overhead on
-# standard VPS kernels without requiring Linux >= 6.14 (/dev/ntsync).
-# The server runs with +ui=NONE and the rf2hook DLL, without an X display. Xvfb is only needed
-# by ModMgr, a windowed program: the manager runs it with xvfb-run.
+# Debian 12 (bookworm-slim) with Kron4ek Wine 11.23 staging-tkg (WoW64).
+# Prefer NT synchronization (ntsync) on Linux >= 6.14; Esync/Fsync remain opt-in for older kernels
+# or Wine builds that do not expose ntsync.
 FROM debian:bookworm-slim
 
-ARG WINE_VER=10.0
+ARG WINE_VER=11.23
 ARG WINE_URL=https://github.com/Kron4ek/Wine-Builds/releases/download/${WINE_VER}/wine-${WINE_VER}-staging-tkg-amd64-wow64.tar.xz
-ARG WINE_SHA256=fe9b45a6ac181c7fe6290ea83e3a6d4abb8ca08d79236ffd95ede5413a9faa80
+ARG WINE_SHA256=ff46fd9db0feeeadef682062eabfece270e3ef5da910a7092725a18505c07ab8
 
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/root \
@@ -23,8 +21,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/opt/wine/bin:${PATH}" \
     WINEDEBUG=-all \
     WINEDLLOVERRIDES="mscoree,mshtml=" \
-    WINEESYNC=1 \
-    WINEFSYNC=1
+    WINEESYNC=0 \
+    WINEFSYNC=0
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 WORKDIR /root
 

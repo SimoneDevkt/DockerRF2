@@ -3,7 +3,7 @@
 What this project relies on: behaviour of the rFactor 2 dedicated server verified on a running server,
 the reverse-engineered pieces (WebUI REST API, mod format, internal functions) and how the `rf2hook`
 DLL works. Unless stated otherwise everything refers to **build 1134** (`rFactor2 Dedicated.exe`,
-PE timestamp `0x655b80d6`, SizeOfImage `0x411b000`) running under **Wine 10.0 staging-tkg (WoW64, esync/fsync) on Debian 12 (`bookworm-slim`)** (originally analysed under Wine 5.0 on Ubuntu 20.04).
+PE timestamp `0x655b80d6`, SizeOfImage `0x411b000`) running under **Wine 11.23 staging-tkg (WoW64, ntsync) on Debian 12 (`bookworm-slim`)** (previously analysed under Wine 10.0 and originally under Wine 5.0).
 
 Static analysis results are marked as such; addresses are RVAs of build 1134 unless noted.
 
@@ -238,10 +238,14 @@ idle CPU load and `wineserver` IPC traffic:
   hooks `KERNEL32!Sleep` via the IAT (`0x799168`), restricted to return address `0x4b0acb`, turning
   `Sleep(0)` into `Sleep(1)` (`RF2HOOK_MAIN_NOSPIN=1`). The 400 Hz clock itself is left untouched.
 
-Combined with Kron4ek **Wine 10.0 staging-tkg** (`WINEESYNC=1`, `WINEFSYNC=1`), idle CPU on WSL 2
-(kernel 5.15, `esync`) dropped from **35.5%** (20.6% dedicated + 14.9% `wineserver` on Wine 5.0) to
-**18.9%** (14.3% dedicated + 4.6% `wineserver`, with `wineserver` down 70%). On Linux VPS hosts with
-kernel >= 5.16, `fsync` activates automatically.
+The current image uses **Kron4ek Wine 11.23 staging-tkg**. Esync and Fsync are disabled, allowing Wine
+and a kernel with `/dev/ntsync` to prefer kernel NT synchronization. On hosts without ntsync, Wine
+falls back according to its supported synchronization providers; Esync/Fsync can be re-enabled as
+an explicit compatibility fallback.
+
+Historical measurements: combined with Wine 10.0 staging-tkg (`WINEESYNC=1`, `WINEFSYNC=1`), idle
+CPU on WSL 2 (kernel 5.15, `esync`) dropped from **35.5%** (20.6% dedicated + 14.9% `wineserver`
+under Wine 5.0) to **18.9%** (14.3% dedicated + 4.6% `wineserver`, with `wineserver` down 70%).
 
 ### Thread and JVM profiling (zero vehicles)
 
