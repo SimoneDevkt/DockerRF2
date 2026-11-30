@@ -41,6 +41,19 @@ from a web manager ([`manager/`](manager)) available in English and Italian.
 5. **Events** tab → **New event**: choose track, cars, sessions and rules, then **Save and start**.
    The first time the manager also prepares the server profile (about a minute).
 
+On Linux, if `/dev/ntsync` is available on the Docker host, use the optional
+Compose file to expose it to Wine for kernel-backed synchronization:
+
+```sh
+test -c /dev/ntsync
+docker compose -f docker-compose.yml -f docker-compose.ntsync.yml up -d
+docker compose exec -T rfactor2 test -c /dev/ntsync
+```
+
+On a kernel that provides the driver as a module, `sudo modprobe ntsync`
+creates the device if the module is installed.
+Use the same file pair for subsequent `up` commands to retain the device mapping.
+
 Ports to forward on the router: **54297 TCP+UDP, 64297 TCP, 64299 UDP**. A second server in the same
 container uses the same ports +10 (already published in `docker-compose.yml`).
 Do not expose 5397 (rF2 WebUI, no authentication) or the manager without a strong password.

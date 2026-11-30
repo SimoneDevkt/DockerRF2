@@ -247,6 +247,22 @@ Historical measurements: combined with Wine 10.0 staging-tkg (`WINEESYNC=1`, `WI
 CPU on WSL 2 (kernel 5.15, `esync`) dropped from **35.5%** (20.6% dedicated + 14.9% `wineserver`
 under Wine 5.0) to **18.9%** (14.3% dedicated + 4.6% `wineserver`, with `wineserver` down 70%).
 
+On a Linux VPS with NTSync active, 1,968 of 2,096 requests sampled from the main
+thread over eight seconds were `remove_completion`. A targeted trace placed
+them at the build 1134 call to `GetQueuedCompletionStatus` at RVA `0x85a30`,
+with a zero timeout. `RF2HOOK_IOCP_POLL_MS=5` enables experimental spacing at
+that call after a real empty result. The hook returns the same timeout result
+during the interval without blocking the simulation thread. Completions that
+arrive during that interval can be delayed until the next poll. The default
+`0` disables the hook.
+
+An isolated VPS comparison with NTSync, Brianza 10K practice, and zero vehicles
+measured two 120-second windows. With spacing set to 5 ms, container CPU fell from
+79.38% to 62.73% of one logical core, dedicated CPU from 52.84% to 45.73%, and
+`wineserver` CPU from 19.94% to 10.74%. Separate 20-second samples during those
+runs showed `remove_completion` falling from 7,961 to 1,843 requests. The
+session advanced in both runs. This test did not include connected clients.
+
 ### Thread and JVM profiling (zero vehicles)
 
 A stable 1134 sample with zero vehicles showed 87 dedicated-process threads: 34 blocked in

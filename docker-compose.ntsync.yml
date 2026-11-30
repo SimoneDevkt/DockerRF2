@@ -1,0 +1,4 @@
+services:
+  rfactor2:
+    devices:
+      - /dev/ntsync:/dev/ntsync

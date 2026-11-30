@@ -122,6 +122,8 @@ typedef struct {
   BYTE net_sleepex_call[6];
   DWORD iat_sleep_rva, main_spin_call_rva;
   BYTE main_spin_call[6];
+  DWORD iat_gqcs_rva, iocp_poll_call_rva;
+  BYTE iocp_poll_call[6];
 } Build;
 
 /* Addresses found with headless/tools/pe_find.py starting from ReconfigureServer (1134: 0x1404adfe0),
@@ -153,6 +155,7 @@ static const Build BUILDS[] = {
     /* CPU pacing: SleepEx IAT 0x799398 called at 0x5c760e; Sleep IAT 0x799168 called at 0x4b0ac5 */
     0x799398, 0x5c760e, {0xff, 0x15, 0x84, 0x1d, 0x1d, 0x00},
     0x799168, 0x4b0ac5, {0xff, 0x15, 0x9d, 0x86, 0x2e, 0x00},
+    0x799328, 0x85a30, {0xff, 0x15, 0xf2, 0x38, 0x71, 0x00},
   },
 };
 
@@ -487,6 +490,41 @@ static VOID WINAPI sleep_hook(DWORD ms) {
   g_sleep_orig(ms);
 }
 
+typedef BOOL (WINAPI *gqcs_fn)(HANDLE, LPDWORD, PULONG_PTR, LPOVERLAPPED *, DWORD);
+static gqcs_fn g_gqcs_orig;
+static uintptr_t g_iocp_poll_ret;
+static LONGLONG g_iocp_poll_ticks;
+static __thread struct {
+  HANDLE port;
+  LONGLONG retry_at;
+} g_iocp_empty;
+
+static BOOL WINAPI gqcs_hook(HANDLE port, LPDWORD bytes, PULONG_PTR key,
+                             LPOVERLAPPED *overlapped, DWORD timeout) {
+  if ((uintptr_t)__builtin_return_address(0) != g_iocp_poll_ret || !overlapped)
+    return g_gqcs_orig(port, bytes, key, overlapped, timeout);
+
+  LARGE_INTEGER now;
+  if (timeout == 0 && g_iocp_empty.retry_at && g_iocp_empty.port == port &&
+      QueryPerformanceCounter(&now) && now.QuadPart < g_iocp_empty.retry_at) {
+    // An empty zero-timeout poll leaves bytes and key indeterminate.
+    *overlapped = NULL;
+    SetLastError(WAIT_TIMEOUT);
+    return FALSE;
+  }
+
+  g_iocp_empty.retry_at = 0;
+  BOOL ok = g_gqcs_orig(port, bytes, key, overlapped, timeout);
+  if (!ok && timeout == 0 && GetLastError() == WAIT_TIMEOUT && !*overlapped) {
+    if (QueryPerformanceCounter(&now)) {
+      g_iocp_empty.port = port;
+      g_iocp_empty.retry_at = now.QuadPart + g_iocp_poll_ticks;
+    }
+    SetLastError(WAIT_TIMEOUT);
+  }
+  return ok;
+}
+
 static int patch_iat(DWORD iat_rva, void *expect, void *replacement, void **orig_out) {
   void **slot = (void **)(g_base + iat_rva);
   if (*slot != expect) return 0;
@@ -522,6 +560,21 @@ static void pacing_install(void) {
     g_main_spin_ret = g_base + g_build->main_spin_call_rva + 6;
     if (fn && patch_iat(g_build->iat_sleep_rva, fn, (void *)sleep_hook, (void **)&g_sleep_orig))
       logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+  }
+  DWORD len = GetEnvironmentVariableA("RF2HOOK_IOCP_POLL_MS", v, sizeof v);
+  if (len && len < sizeof v) {
+    char *end;
+    long ms = strtol(v, &end, 10);
+    LARGE_INTEGER frequency;
+    if (end != v && !*end && ms >= 1 && ms <= 20 && QueryPerformanceFrequency(&frequency) &&
+        frequency.QuadPart >= 1000 &&
+        check_bytes("iocp_poll", g_build->iocp_poll_call_rva, g_build->iocp_poll_call, 6)) {
+      void *fn = (void *)GetProcAddress(k32, "GetQueuedCompletionStatus");
+      g_iocp_poll_ticks = frequency.QuadPart * ms / 1000;
+      g_iocp_poll_ret = g_base + g_build->iocp_poll_call_rva + 6;
+      if (fn && patch_iat(g_build->iat_gqcs_rva, fn, (void *)gqcs_hook, (void **)&g_gqcs_orig))
+        logf_("CPU pacing: empty IOCP polls spaced by %ld ms", ms);
+    }
   }
 }
 
