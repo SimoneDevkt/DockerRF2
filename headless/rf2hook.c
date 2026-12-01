@@ -16,10 +16,17 @@
  *  RF2HOOK_OFF=1   changes nothing (only the steam_api64 proxy is left)
  *  RF2HOOK_LOG     log file name (default rf2hook.log)
  *  RF2HOOK_JAR     JVM classpath instead of Bin/rFactor2.jar (OSGi cache per server)
+ *  RF2HOOK_IOCP_RELAY=1    serve the Boost.Asio IOCP polls from a relay thread (Wine CPU)
+ *  RF2HOOK_FAST_MUTEX=1    ISI networking mutexes as user-space locks (Wine CPU)
+ *  RF2HOOK_NETCHECK_S=<s>  seconds between the Internet connectivity checks (default 1)
+ *  RF2HOOK_MAIN_BATCH_MS=<ms>  main loop wakes up at most every <ms> and runs the ticks due
+ *  RF2HOOK_THREAD_NAMES=1  name the threads (visible as Linux thread names under Wine)
  *
  * Log: <installation>\UserData\Log\<RF2HOOK_LOG>
  */
 #include <windows.h>
+#include <tlhelp32.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -122,8 +129,23 @@ typedef struct {
   BYTE net_sleepex_call[6];
   DWORD iat_sleep_rva, main_spin_call_rva;
   BYTE main_spin_call[6];
+  /* Boost.Asio win_iocp_io_context: do_one() (0x858c0) polls the port with a zero timeout once per
+   * main-loop tick (call at 0x85a30); shutdown() (0x85510) drains it with a timeout (call at 0x8567c) */
   DWORD iat_gqcs_rva, iocp_poll_call_rva;
   BYTE iocp_poll_call[6];
+  DWORD iocp_drain_call_rva;
+  BYTE iocp_drain_call[6];
+  DWORD iat_closehandle_rva, iat_createthread_rva;
+  /* ISI networking locks: three small classes wrap an anonymous kernel mutex (CreateMutexA(sa, FALSE,
+   * NULL)) with lock(timeout) / trylock / unlock methods. Calls of CreateMutexA, WaitForSingleObject
+   * and ReleaseMutex at these sites (each an `ff 15` call through the IAT slot, checked) */
+  DWORD iat_createmutexa_rva, iat_wfso_rva, iat_releasemutex_rva;
+  DWORD mutex_create_call[3], mutex_wait_call[5], mutex_release_call[3];
+  /* static CRT _beginthreadex: its CreateThread call, and the offset of the thread routine in the
+   * _tiddata block it passes as the parameter (thread names only) */
+  DWORD crt_thread_call_rva, crt_initaddr_off;
+  DWORD netcheck_sleep_call_rva; /* Sleep(1000) of the Internet connectivity test thread */
+  DWORD main_sleep_call_rva;     /* main loop Sleep(time to the next tick) */
 } Build;
 
 /* Addresses found with headless/tools/pe_find.py starting from ReconfigureServer (1134: 0x1404adfe0),
@@ -156,6 +178,18 @@ static const Build BUILDS[] = {
     0x799398, 0x5c760e, {0xff, 0x15, 0x84, 0x1d, 0x1d, 0x00},
     0x799168, 0x4b0ac5, {0xff, 0x15, 0x9d, 0x86, 0x2e, 0x00},
     0x799328, 0x85a30, {0xff, 0x15, 0xf2, 0x38, 0x71, 0x00},
+    0x8567c, {0xff, 0x15, 0xa6, 0x3c, 0x71, 0x00},
+    /* CloseHandle IAT, CreateThread IAT (9 call sites in the exe) */
+    0x799210, 0x799310,
+    /* ISI locks: classes A (ctor 0xc3e80, handle +0x30), B (0xc4390, +0x28), C (0xc4430, +0x58) */
+    0x7992c0, 0x7991f0, 0x799390,
+    {0xc3ec0, 0xc43d0, 0xc4470},
+    {0xc3795, 0xc37d2, 0xc3b25, 0xc3b62, 0xc3c12},
+    {0xc3813, 0xc3ba3, 0xc3c53},
+    /* _beginthreadex 0x2c0a30: CreateThread(…, _threadstartex 0x2c0bdc, ptd) at 0x2c0adc, ptd+0x90 = routine */
+    0x2c0adc, 0x90,
+    0x4b07b6,
+    0x4b0a8e,
   },
 };
 
@@ -484,9 +518,31 @@ static DWORD WINAPI sleepex_hook(DWORD ms, BOOL alertable) {
   return g_sleepex_orig(ms, alertable);
 }
 
+/* "rFactor2 Internet connectivity test thread" (0x4b0760): InternetCheckConnectionA("http://www.google.com",
+ * FLAG_ICC_FORCE_CONNECTION) then Sleep(1000), forever; the result is only used for a log line
+ * ("Server disconnection from network detected."). Under Wine every check is a TCP connection plus
+ * ~100 wineserver requests (socket, \DosDevices enumeration). RF2HOOK_NETCHECK_S lengthens the pause. */
+static uintptr_t g_netcheck_ret;
+static DWORD g_netcheck_ms;
+
+/* Main loop tick batching (RF2HOOK_MAIN_BATCH_MS). The loop sleeps at 0x4b0a8e for the time left
+ * until the next 1/400 s tick, then waits for it with Sleep(0) at 0x4b0ac5 (Sleep(1) with NOSPIN);
+ * when it is behind it runs the missed ticks back to back with Sleep(0) at 0x4b0a8e, and only drops
+ * ticks beyond 0.25 s. Under Wine Sleep(0) is getrusage + sched_yield + getrusage and every sleep is
+ * a timer wake-up. With batching, Sleep(0) at 0x4b0a8e returns at once and a real pause lasts at least
+ * the batch: the loop wakes up once per batch and runs the ticks due, at the same 400 Hz on average. */
+static uintptr_t g_main_sleep_ret;
+static DWORD g_main_batch_ms;
+
 static VOID WINAPI sleep_hook(DWORD ms) {
-  if ((uintptr_t)__builtin_return_address(0) == g_main_spin_ret && ms == 0)
+  uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+  if (ret == g_main_sleep_ret && g_main_sleep_ret) {
+    if (ms == 0 || ms > 1000) return; /* yield only (or a negative time converted): skip it */
+    if (ms < g_main_batch_ms) ms = g_main_batch_ms;
+  } else if (ret == g_main_spin_ret && ms == 0)
     ms = 1;
+  else if (ret == g_netcheck_ret && g_netcheck_ret && ms == 1000)
+    ms = g_netcheck_ms;
   g_sleep_orig(ms);
 }
 
@@ -499,9 +555,329 @@ static __thread struct {
   LONGLONG retry_at;
 } g_iocp_empty;
 
+/* ---------- thread names (diagnostics) ----------
+ * Wine copies a thread description to the Linux thread name (/proc/<pid>/task/<tid>/comm, 15
+ * characters), so `top -H`, `ps -L` and `perf` can tell the threads of the dedicated process apart. */
+typedef HRESULT (WINAPI *setdesc_fn)(HANDLE, PCWSTR);
+static setdesc_fn g_setdesc;
+
+static void name_thread(HANDLE thread, const char *name) {
+  if (!g_setdesc) return;
+  WCHAR w[32];
+  int i = 0;
+  for (; name[i] && i < 31; i++) w[i] = (unsigned char)name[i];
+  w[i] = 0;
+  g_setdesc(thread, w);
+}
+
+/* ---------- fast mutexes (Wine) ----------
+ * The ISI networking locks are anonymous kernel mutexes, locked and unlocked about 2,400 times per
+ * second by the main thread. Under Wine every WaitForSingleObject/ReleaseMutex is a wineserver
+ * request (or an ntsync system call). With RF2HOOK_FAST_MUTEX=1 the mutexes created at the three
+ * known sites are still created (the handle stays valid for everything else), but the lock and unlock
+ * calls at the known sites use a critical section in memory instead: recursive and owned by a thread
+ * like a mutex, and handled in user space unless two threads contend for it. */
+#define FM_SLOTS 4096
+#define FM_TOMB ((HANDLE)(uintptr_t)1) /* deleted slot; real handles are multiples of 4 */
+typedef struct {
+  HANDLE h;
+  CRITICAL_SECTION cs;
+} FastMutex;
+static FastMutex *g_fm;
+static SRWLOCK g_fm_lock = SRWLOCK_INIT;
+static LONG g_fm_live, g_fm_full;
+static uintptr_t g_fm_create_ret[3], g_fm_wait_ret[5], g_fm_release_ret[3];
+typedef HANDLE (WINAPI *createmutexa_fn)(LPSECURITY_ATTRIBUTES, BOOL, LPCSTR);
+typedef DWORD (WINAPI *wfso_fn)(HANDLE, DWORD);
+typedef BOOL (WINAPI *releasemutex_fn)(HANDLE);
+static createmutexa_fn g_createmutexa_orig;
+static wfso_fn g_wfso_orig;
+static releasemutex_fn g_releasemutex_orig;
+
+static int ret_in(uintptr_t ret, const uintptr_t *list, int n) {
+  for (int i = 0; i < n; i++)
+    if (list[i] == ret) return 1;
+  return 0;
+}
+
+/* caller holds g_fm_lock (shared or exclusive) */
+static FastMutex *fm_slot(HANDLE h) {
+  unsigned i = (unsigned)((uintptr_t)h >> 2) & (FM_SLOTS - 1);
+  for (int n = 0; n < FM_SLOTS; n++, i = (i + 1) & (FM_SLOTS - 1)) {
+    if (g_fm[i].h == h) return &g_fm[i];
+    if (!g_fm[i].h) return NULL;
+  }
+  return NULL;
+}
+
+static FastMutex *fm_find(HANDLE h) {
+  AcquireSRWLockShared(&g_fm_lock);
+  FastMutex *m = fm_slot(h);
+  ReleaseSRWLockShared(&g_fm_lock);
+  return m;
+}
+
+static void fm_add(HANDLE h) {
+  AcquireSRWLockExclusive(&g_fm_lock);
+  FastMutex *m = fm_slot(h);
+  if (m) { /* handle closed elsewhere and reused: start again from a free lock */
+    DeleteCriticalSection(&m->cs);
+    InitializeCriticalSection(&m->cs);
+  } else if (g_fm_live < FM_SLOTS / 2) {
+    unsigned i = (unsigned)((uintptr_t)h >> 2) & (FM_SLOTS - 1);
+    while (g_fm[i].h && g_fm[i].h != FM_TOMB) i = (i + 1) & (FM_SLOTS - 1);
+    InitializeCriticalSection(&g_fm[i].cs);
+    g_fm[i].h = h;
+    g_fm_live++;
+  } else if (!g_fm_full++) {
+    logf_("fast mutex: table full, further mutexes stay kernel mutexes");
+  }
+  ReleaseSRWLockExclusive(&g_fm_lock);
+}
+
+static void fm_remove(HANDLE h) {
+  AcquireSRWLockExclusive(&g_fm_lock);
+  FastMutex *m = fm_slot(h);
+  if (m) {
+    DeleteCriticalSection(&m->cs);
+    m->h = FM_TOMB;
+    g_fm_live--;
+  }
+  ReleaseSRWLockExclusive(&g_fm_lock);
+}
+
+static HANDLE WINAPI createmutexa_hook(LPSECURITY_ATTRIBUTES sa, BOOL owner, LPCSTR name) {
+  uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+  HANDLE h = g_createmutexa_orig(sa, owner, name);
+  if (h && !owner && !name && ret_in(ret, g_fm_create_ret, 3)) fm_add(h);
+  return h;
+}
+
+static DWORD WINAPI wfso_hook(HANDLE h, DWORD ms) {
+  FastMutex *m = ret_in((uintptr_t)__builtin_return_address(0), g_fm_wait_ret, 5) ? fm_find(h) : NULL;
+  if (!m) return g_wfso_orig(h, ms);
+  if (ms == INFINITE) {
+    EnterCriticalSection(&m->cs);
+    return WAIT_OBJECT_0;
+  }
+  DWORD start = GetTickCount();
+  for (;;) {
+    if (TryEnterCriticalSection(&m->cs)) return WAIT_OBJECT_0;
+    if (GetTickCount() - start >= ms) return WAIT_TIMEOUT;
+    Sleep(1);
+  }
+}
+
+static BOOL WINAPI releasemutex_hook(HANDLE h) {
+  FastMutex *m = ret_in((uintptr_t)__builtin_return_address(0), g_fm_release_ret, 3) ? fm_find(h) : NULL;
+  if (!m) return g_releasemutex_orig(h);
+  if ((DWORD)(uintptr_t)m->cs.OwningThread != GetCurrentThreadId()) {
+    SetLastError(ERROR_NOT_OWNER);
+    return FALSE;
+  }
+  LeaveCriticalSection(&m->cs);
+  return TRUE;
+}
+
+/* ---------- IOCP relay (Wine) ----------
+ * Under Wine every GetQueuedCompletionStatus is a wineserver request (remove_completion), even with
+ * a zero timeout and an empty port, and Boost.Asio polls its port once per 400 Hz tick. With the
+ * relay, one thread of ours waits on the port with an INFINITE timeout and copies every packet,
+ * unchanged and in order, into a queue in memory; the game's polls read that queue without system
+ * calls. A completion reaches the game at the same tick as before, and an empty poll costs nothing. */
+#define RELAY_CAP 1024
+#define RELAY_MAX 4
+#define RELAY_STOP_KEY ((ULONG_PTR)0x52463248u) /* "RF2H": sent by our CloseHandle hook */
+
+typedef struct {
+  BOOL ok;
+  DWORD err, bytes;
+  ULONG_PTR key;
+  OVERLAPPED *ov;
+} IocpPacket;
+
+typedef struct {
+  HANDLE volatile port; /* NULL: free slot (written last when the slot is set up) */
+  HANDLE thread;
+  volatile LONG count, producer_waiting, consumer_waiting, stopping, failed;
+  unsigned head, tail;
+  CRITICAL_SECTION lock;
+  HANDLE space, ready; /* auto-reset events */
+  OVERLAPPED stop_marker;
+  IocpPacket q[RELAY_CAP];
+} IocpRelay;
+
+static IocpRelay g_relays[RELAY_MAX];
+static CRITICAL_SECTION g_relay_lock;
+static int g_iocp_relay;
+static uintptr_t g_iocp_drain_ret;
+typedef BOOL (WINAPI *closehandle_fn)(HANDLE);
+static closehandle_fn g_closehandle_orig;
+
+static void relay_push(IocpRelay *r, const IocpPacket *p) {
+  while (r->count >= RELAY_CAP && !r->stopping) {
+    InterlockedExchange(&r->producer_waiting, 1);
+    if (r->count < RELAY_CAP) break;
+    WaitForSingleObject(r->space, 100);
+  }
+  EnterCriticalSection(&r->lock);
+  if (r->count < RELAY_CAP) {
+    r->q[r->tail] = *p;
+    r->tail = (r->tail + 1) % RELAY_CAP;
+    InterlockedIncrement(&r->count);
+  }
+  LeaveCriticalSection(&r->lock);
+  if (InterlockedExchange(&r->consumer_waiting, 0)) SetEvent(r->ready);
+}
+
+static int relay_pop(IocpRelay *r, IocpPacket *p) {
+  if (!r->count) return 0; /* the common case: an empty poll, no lock and no system call */
+  EnterCriticalSection(&r->lock);
+  int got = r->count > 0;
+  if (got) {
+    *p = r->q[r->head];
+    r->head = (r->head + 1) % RELAY_CAP;
+    InterlockedDecrement(&r->count);
+  }
+  LeaveCriticalSection(&r->lock);
+  if (got && InterlockedExchange(&r->producer_waiting, 0)) SetEvent(r->space);
+  return got;
+}
+
+static DWORD WINAPI relay_thread(void *arg) {
+  IocpRelay *r = arg;
+  name_thread(GetCurrentThread(), "rf2hook-iocp");
+  for (;;) {
+    IocpPacket p = {0, 0, 0, 0, NULL};
+    SetLastError(0);
+    p.ok = g_gqcs_orig(r->port, &p.bytes, &p.key, &p.ov, INFINITE);
+    p.err = GetLastError();
+    if (p.ok && p.key == RELAY_STOP_KEY && p.ov == &r->stop_marker) return 0;
+    if (!p.ok && !p.ov) {
+      /* failure of the wait itself (port closed or invalid): from now on the game's calls go
+       * straight to Windows/Wine again, after the packets already queued */
+      logf_("IOCP relay: wait on port %p failed (error %lu), relay stopped", r->port, (unsigned long)p.err);
+      InterlockedExchange(&r->failed, 1);
+      if (InterlockedExchange(&r->consumer_waiting, 0)) SetEvent(r->ready);
+      return 0;
+    }
+    relay_push(r, &p);
+  }
+}
+
+static IocpRelay *relay_find(HANDLE port) {
+  for (int i = 0; i < RELAY_MAX; i++)
+    if (g_relays[i].port == port) return &g_relays[i];
+  return NULL;
+}
+
+/* Relay for a port first seen at the poll call site; NULL if it cannot be started */
+static IocpRelay *relay_get(HANDLE port) {
+  IocpRelay *r = relay_find(port);
+  if (r) return r;
+  EnterCriticalSection(&g_relay_lock);
+  r = relay_find(port);
+  for (int i = 0; !r && i < RELAY_MAX; i++) {
+    IocpRelay *s = &g_relays[i];
+    if (s->port || s->thread) continue;
+    s->count = s->producer_waiting = s->consumer_waiting = s->stopping = s->failed = 0;
+    s->head = s->tail = 0;
+    if (!s->space) {
+      InitializeCriticalSection(&s->lock);
+      s->space = CreateEventA(NULL, FALSE, FALSE, NULL);
+      s->ready = CreateEventA(NULL, FALSE, FALSE, NULL);
+    }
+    if (!s->space || !s->ready) break;
+    s->port = port; /* before the thread starts: it reads it */
+    s->thread = CreateThread(NULL, 64 * 1024, relay_thread, s, 0, NULL);
+    if (!s->thread) {
+      s->port = NULL;
+      break;
+    }
+    r = s;
+    logf_("IOCP relay: started for port %p", port);
+  }
+  if (!r) {
+    static int warned;
+    if (!warned++) logf_("IOCP relay: could not start for port %p, direct polls", port);
+  }
+  LeaveCriticalSection(&g_relay_lock);
+  return r;
+}
+
+/* The game closes a relayed port (Boost.Asio destructor, after shutdown() drained it): stop the
+ * relay thread first, so that the handle value can be reused by a new port. */
+static BOOL WINAPI closehandle_hook(HANDLE h) {
+  if (g_fm && h && fm_find(h)) fm_remove(h); /* fast mutex destroyed (the class destructors close it) */
+  IocpRelay *r = h && g_iocp_relay ? relay_find(h) : NULL;
+  if (r) {
+    EnterCriticalSection(&g_relay_lock);
+    if (r->port == h) {
+      InterlockedExchange(&r->stopping, 1);
+      if (!r->failed) PostQueuedCompletionStatus(h, 0, RELAY_STOP_KEY, &r->stop_marker);
+      SetEvent(r->space);
+      if (WaitForSingleObject(r->thread, 2000) == WAIT_OBJECT_0) {
+        CloseHandle(r->thread);
+        r->thread = NULL;
+        logf_("IOCP relay: port %p closed by the game, relay stopped (%ld packets left)", h, r->count);
+      } else {
+        logf_("IOCP relay: relay thread of port %p did not stop, slot not reused", h);
+      }
+      r->port = NULL;
+    }
+    LeaveCriticalSection(&g_relay_lock);
+  }
+  return g_closehandle_orig(h);
+}
+
+/* GetQueuedCompletionStatus served from the relay, with the same results Windows would give */
+static BOOL relay_gqcs(IocpRelay *r, LPDWORD bytes, PULONG_PTR key, LPOVERLAPPED *overlapped, DWORD timeout) {
+  DWORD start = GetTickCount();
+  for (;;) {
+    IocpPacket p;
+    if (relay_pop(r, &p)) {
+      *bytes = p.bytes;
+      *key = p.key;
+      *overlapped = p.ov;
+      SetLastError(p.err);
+      return p.ok;
+    }
+    if (r->failed) {
+      DWORD left = timeout;
+      if (timeout && timeout != INFINITE) {
+        DWORD spent = GetTickCount() - start;
+        left = spent >= timeout ? 0 : timeout - spent;
+      }
+      return g_gqcs_orig(r->port, bytes, key, overlapped, left);
+    }
+    DWORD wait = INFINITE;
+    if (timeout != INFINITE) {
+      DWORD spent = GetTickCount() - start;
+      if (spent >= timeout) {
+        *overlapped = NULL;
+        SetLastError(WAIT_TIMEOUT);
+        return FALSE;
+      }
+      wait = timeout - spent;
+    }
+    InterlockedExchange(&r->consumer_waiting, 1);
+    if (r->count) continue;
+    /* waits in slices: with several waiting callers one wake-up could go to another one */
+    WaitForSingleObject(r->ready, wait < 10 ? wait : 10);
+  }
+}
+
 static BOOL WINAPI gqcs_hook(HANDLE port, LPDWORD bytes, PULONG_PTR key,
                              LPOVERLAPPED *overlapped, DWORD timeout) {
-  if ((uintptr_t)__builtin_return_address(0) != g_iocp_poll_ret || !overlapped)
+  uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+  if ((ret != g_iocp_poll_ret && ret != g_iocp_drain_ret) || !overlapped || !bytes || !key)
+    return g_gqcs_orig(port, bytes, key, overlapped, timeout);
+
+  if (g_iocp_relay) {
+    IocpRelay *r = ret == g_iocp_poll_ret ? relay_get(port) : relay_find(port);
+    if (r) return relay_gqcs(r, bytes, key, overlapped, timeout);
+  }
+  if (ret != g_iocp_poll_ret || !g_iocp_poll_ticks)
     return g_gqcs_orig(port, bytes, key, overlapped, timeout);
 
   LARGE_INTEGER now;
@@ -536,6 +912,60 @@ static int patch_iat(DWORD iat_rva, void *expect, void *replacement, void **orig
   return 1;
 }
 
+/* CloseHandle hook, shared by the IOCP relay and the fast mutexes; installed once */
+static int closehandle_install(HMODULE k32) {
+  if (g_closehandle_orig) return 1;
+  void *ch = (void *)GetProcAddress(k32, "CloseHandle");
+  return ch && patch_iat(g_build->iat_closehandle_rva, ch, (void *)closehandle_hook, (void **)&g_closehandle_orig);
+}
+
+/* `ff 15 disp32` at rva calling through the IAT slot iat_rva */
+static int is_iat_call(DWORD rva, DWORD iat_rva) {
+  const BYTE *p = (const BYTE *)(g_base + rva);
+  return p[0] == 0xff && p[1] == 0x15 && rva + 6 + *(const int32_t *)(p + 2) == iat_rva;
+}
+
+static void fast_mutex_install(HMODULE k32) {
+  char v[8];
+  if (!GetEnvironmentVariableA("RF2HOOK_FAST_MUTEX", v, sizeof v) || v[0] != '1') return;
+  const Build *b = g_build;
+  for (int i = 0; i < 3; i++)
+    if (!is_iat_call(b->mutex_create_call[i], b->iat_createmutexa_rva) ||
+        !is_iat_call(b->mutex_release_call[i], b->iat_releasemutex_rva)) {
+      logf_("fast mutex: unexpected bytes at %#lx/%#lx, not installed", (unsigned long)b->mutex_create_call[i],
+            (unsigned long)b->mutex_release_call[i]);
+      return;
+    }
+  for (int i = 0; i < 5; i++)
+    if (!is_iat_call(b->mutex_wait_call[i], b->iat_wfso_rva)) {
+      logf_("fast mutex: unexpected bytes at %#lx, not installed", (unsigned long)b->mutex_wait_call[i]);
+      return;
+    }
+  void *cm = (void *)GetProcAddress(k32, "CreateMutexA"), *wf = (void *)GetProcAddress(k32, "WaitForSingleObject"),
+       *rm = (void *)GetProcAddress(k32, "ReleaseMutex");
+  void **slot_cm = (void **)(g_base + b->iat_createmutexa_rva), **slot_wf = (void **)(g_base + b->iat_wfso_rva),
+       **slot_rm = (void **)(g_base + b->iat_releasemutex_rva);
+  if (!cm || !wf || !rm || *slot_cm != cm || *slot_wf != wf || *slot_rm != rm) {
+    logf_("fast mutex: IAT slots not as expected, not installed");
+    return;
+  }
+  g_fm = VirtualAlloc(NULL, sizeof(FastMutex) * FM_SLOTS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (!g_fm || !closehandle_install(k32)) {
+    logf_("fast mutex: setup failed, not installed");
+    return;
+  }
+  for (int i = 0; i < 3; i++) g_fm_create_ret[i] = g_base + b->mutex_create_call[i] + 6;
+  for (int i = 0; i < 5; i++) g_fm_wait_ret[i] = g_base + b->mutex_wait_call[i] + 6;
+  for (int i = 0; i < 3; i++) g_fm_release_ret[i] = g_base + b->mutex_release_call[i] + 6;
+  /* wait and release first: a mutex registered by the create hook must never meet an unhooked call */
+  if (patch_iat(b->iat_wfso_rva, wf, (void *)wfso_hook, (void **)&g_wfso_orig) &&
+      patch_iat(b->iat_releasemutex_rva, rm, (void *)releasemutex_hook, (void **)&g_releasemutex_orig) &&
+      patch_iat(b->iat_createmutexa_rva, cm, (void *)createmutexa_hook, (void **)&g_createmutexa_orig))
+    logf_("CPU pacing: ISI networking mutexes handled in user space");
+  else
+    logf_("fast mutex: IAT patch failed, kernel mutexes kept");
+}
+
 static void pacing_install(void) {
   HMODULE k32 = GetModuleHandleA("kernel32.dll");
   if (!k32) return;
@@ -555,27 +985,186 @@ static void pacing_install(void) {
   }
   int nospin = 1;
   if (GetEnvironmentVariableA("RF2HOOK_MAIN_NOSPIN", v, sizeof v) && v[0] == '0') nospin = 0;
-  if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6)) {
-    void *fn = (void *)GetProcAddress(k32, "Sleep");
+  if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6))
     g_main_spin_ret = g_base + g_build->main_spin_call_rva + 6;
-    if (fn && patch_iat(g_build->iat_sleep_rva, fn, (void *)sleep_hook, (void **)&g_sleep_orig))
-      logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+  long netcheck_s = 0;
+  if (GetEnvironmentVariableA("RF2HOOK_NETCHECK_S", v, sizeof v)) {
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e != v && !*e && n >= 1 && n <= 3600) netcheck_s = n;
   }
+  if (netcheck_s && is_iat_call(g_build->netcheck_sleep_call_rva, g_build->iat_sleep_rva)) {
+    g_netcheck_ret = g_base + g_build->netcheck_sleep_call_rva + 6;
+    g_netcheck_ms = (DWORD)netcheck_s * 1000;
+  }
+  long batch_ms = 0;
+  if (GetEnvironmentVariableA("RF2HOOK_MAIN_BATCH_MS", v, sizeof v)) {
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e != v && !*e && n >= 1 && n <= 20) batch_ms = n;
+  }
+  if (batch_ms && is_iat_call(g_build->main_sleep_call_rva, g_build->iat_sleep_rva)) {
+    g_main_sleep_ret = g_base + g_build->main_sleep_call_rva + 6;
+    g_main_batch_ms = (DWORD)batch_ms;
+  }
+  void *sleep_addr = (void *)GetProcAddress(k32, "Sleep");
+  if ((g_main_spin_ret || g_netcheck_ret || g_main_sleep_ret) && sleep_addr &&
+      patch_iat(g_build->iat_sleep_rva, sleep_addr, (void *)sleep_hook, (void **)&g_sleep_orig)) {
+    if (g_main_spin_ret) logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+    if (g_main_sleep_ret) logf_("CPU pacing: main loop ticks batched, pauses of at least %ld ms", batch_ms);
+    if (g_netcheck_ret) logf_("CPU pacing: Internet connectivity test every %ld s instead of 1 s", netcheck_s);
+  }
+  /* IOCP: the relay (RF2HOOK_IOCP_RELAY=1) removes the empty polls; the spacing
+   * (RF2HOOK_IOCP_POLL_MS) only applies to ports the relay does not serve */
+  int relay = GetEnvironmentVariableA("RF2HOOK_IOCP_RELAY", v, sizeof v) && v[0] == '1';
+  long poll_ms = 0;
   DWORD len = GetEnvironmentVariableA("RF2HOOK_IOCP_POLL_MS", v, sizeof v);
   if (len && len < sizeof v) {
     char *end;
     long ms = strtol(v, &end, 10);
-    LARGE_INTEGER frequency;
-    if (end != v && !*end && ms >= 1 && ms <= 20 && QueryPerformanceFrequency(&frequency) &&
-        frequency.QuadPart >= 1000 &&
-        check_bytes("iocp_poll", g_build->iocp_poll_call_rva, g_build->iocp_poll_call, 6)) {
-      void *fn = (void *)GetProcAddress(k32, "GetQueuedCompletionStatus");
-      g_iocp_poll_ticks = frequency.QuadPart * ms / 1000;
+    if (end != v && !*end && ms >= 1 && ms <= 20) poll_ms = ms;
+  }
+  LARGE_INTEGER frequency;
+  if (poll_ms && (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart < 1000)) poll_ms = 0;
+  if (relay && !check_bytes("iocp_drain", g_build->iocp_drain_call_rva, g_build->iocp_drain_call, 6)) relay = 0;
+  if ((relay || poll_ms) && check_bytes("iocp_poll", g_build->iocp_poll_call_rva, g_build->iocp_poll_call, 6)) {
+    if (relay) {
+      InitializeCriticalSection(&g_relay_lock);
+      if (!closehandle_install(k32)) relay = 0;
+    }
+    void *fn = (void *)GetProcAddress(k32, "GetQueuedCompletionStatus");
+    if ((relay || poll_ms) && fn && patch_iat(g_build->iat_gqcs_rva, fn, (void *)gqcs_hook, (void **)&g_gqcs_orig)) {
       g_iocp_poll_ret = g_base + g_build->iocp_poll_call_rva + 6;
-      if (fn && patch_iat(g_build->iat_gqcs_rva, fn, (void *)gqcs_hook, (void **)&g_gqcs_orig))
-        logf_("CPU pacing: empty IOCP polls spaced by %ld ms", ms);
+      if (relay) {
+        g_iocp_drain_ret = g_base + g_build->iocp_drain_call_rva + 6;
+        g_iocp_relay = 1;
+        logf_("CPU pacing: IOCP relay active, empty polls served from memory");
+      }
+      if (poll_ms) {
+        g_iocp_poll_ticks = frequency.QuadPart * poll_ms / 1000;
+        logf_("CPU pacing: empty IOCP polls spaced by %ld ms%s", poll_ms, relay ? " (ports without relay only)" : "");
+      }
+    } else if (relay) {
+      logf_("IOCP relay: GetQueuedCompletionStatus hook not installed, relay disabled");
     }
   }
+  fast_mutex_install(k32); /* only with RF2HOOK_FAST_MUTEX=1 */
+}
+
+/* Exe threads: named after their start routine when they are created. With the static CRT,
+ * _beginthreadex passes its own stub to CreateThread and the routine inside its _tiddata parameter:
+ * for that call site the routine is read from there, if it points into executable code of the exe. */
+typedef HANDLE (WINAPI *createthread_fn)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
+static createthread_fn g_createthread_orig;
+
+static int in_exe_code(uintptr_t a) {
+  IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(g_base + ((IMAGE_DOS_HEADER *)g_base)->e_lfanew);
+  IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+  for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++)
+    if ((sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) && a >= g_base + sec[i].VirtualAddress &&
+        a < g_base + sec[i].VirtualAddress + sec[i].Misc.VirtualSize)
+      return 1;
+  return 0;
+}
+
+static HANDLE WINAPI createthread_hook(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE start,
+                                       LPVOID param, DWORD flags, LPDWORD tid) {
+  uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+  /* read before the thread starts: the CRT stub may free its parameter */
+  uintptr_t routine = (uintptr_t)start, field = 0;
+  if (caller == g_base + g_build->crt_thread_call_rva + 6 && param) {
+    field = *(const uintptr_t *)((const BYTE *)param + g_build->crt_initaddr_off);
+    if (in_exe_code(field)) routine = field;
+  }
+  DWORD id = 0;
+  HANDLE h = g_createthread_orig(sa, stack, start, param, flags, tid ? tid : &id);
+  if (!h) return h;
+  char name[16];
+  if (in_exe_code(routine))
+    snprintf(name, sizeof name, "rf2+%llx", (unsigned long long)(routine - g_base));
+  else
+    snprintf(name, sizeof name, "rf2@%llx", (unsigned long long)(caller - g_base));
+  name_thread(h, name);
+  logf_("thread %lu \"%s\": start %p, parameter field %p, created at exe+%llx", (unsigned long)(tid ? *tid : id),
+        name, (void *)start, (void *)field, (unsigned long long)(caller - g_base));
+  return h;
+}
+
+/* Threads of the other modules (JVM, Steam, Wine): named "<module>+<start offset>" by a scan */
+typedef LONG (NTAPI *ntqit_fn)(HANDLE, int, PVOID, ULONG, PULONG);
+typedef HRESULT (WINAPI *getdesc_fn)(HANDLE, PWSTR *);
+
+static void name_other_threads(ntqit_fn ntqit, getdesc_fn getdesc) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
+  THREADENTRY32 te;
+  te.dwSize = sizeof te;
+  DWORD pid = GetCurrentProcessId();
+  for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+    if (te.th32OwnerProcessID != pid) continue;
+    HANDLE t = OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+    if (!t) continue;
+    PWSTR desc = NULL;
+    int named = SUCCEEDED(getdesc(t, &desc)) && desc && desc[0];
+    /* A name given right at creation may not reach Linux (Wine does not know the thread's Linux id
+     * until it runs, and the thread keeps its creator's name): set it again, cheap and idempotent. */
+    if (named && g_setdesc) g_setdesc(t, desc);
+    if (desc) LocalFree(desc);
+    void *start = NULL;
+    if (!named && ntqit(t, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof start, NULL) == 0) {
+      HMODULE mod = NULL;
+      char path[MAX_PATH], name[16];
+      if (start && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                      (LPCSTR)start, &mod) &&
+          GetModuleFileNameA(mod, path, sizeof path)) {
+        const char *b = strrchr(path, '\\');
+        b = b ? b + 1 : path;
+        int n = 0;
+        while (b[n] && b[n] != '.' && n < 6) n++;
+        snprintf(name, sizeof name, "%.*s+%llx", n, b, (unsigned long long)((uintptr_t)start - (uintptr_t)mod));
+        for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
+        logf_("thread %lu \"%s\": start %s+%#llx", (unsigned long)te.th32ThreadID, name, b,
+              (unsigned long long)((uintptr_t)start - (uintptr_t)mod));
+      } else {
+        snprintf(name, sizeof name, "?+%llx", (unsigned long long)(uintptr_t)start);
+        logf_("thread %lu \"%s\": start %p outside any module", (unsigned long)te.th32ThreadID, name, start);
+      }
+      name_thread(t, name);
+    }
+    CloseHandle(t);
+  }
+  CloseHandle(snap);
+}
+
+static DWORD WINAPI thread_names_scan(void *arg) {
+  (void)arg;
+  name_thread(GetCurrentThread(), "rf2hook-names");
+  ntqit_fn ntqit = (ntqit_fn)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+  getdesc_fn getdesc = (getdesc_fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+  if (!ntqit || !getdesc) return 0;
+  /* the JVM, Jetty and Steam start their threads while the event loads: scan again now and then */
+  static const DWORD delay_s[] = {5, 25, 30, 60};
+  for (int i = 0;; i++) {
+    Sleep(delay_s[i < 4 ? i : 3] * 1000);
+    name_other_threads(ntqit, getdesc);
+  }
+}
+
+static void thread_names_install(void) {
+  char v[8];
+  if (!GetEnvironmentVariableA("RF2HOOK_THREAD_NAMES", v, sizeof v) || v[0] != '1') return;
+  HMODULE k32 = GetModuleHandleA("kernel32.dll");
+  g_setdesc = (setdesc_fn)(void *)GetProcAddress(k32, "SetThreadDescription");
+  if (!g_setdesc) {
+    logf_("thread names: SetThreadDescription not available");
+    return;
+  }
+  name_thread(GetCurrentThread(), "rf2-main");
+  void *fn = (void *)GetProcAddress(k32, "CreateThread");
+  if (fn && patch_iat(g_build->iat_createthread_rva, fn, (void *)createthread_hook, (void **)&g_createthread_orig))
+    logf_("thread names: exe threads named at creation");
+  HANDLE t = CreateThread(NULL, 64 * 1024, thread_names_scan, NULL, 0, NULL);
+  if (t) CloseHandle(t);
 }
 
 static void install(void) {
@@ -591,6 +1180,7 @@ static void install(void) {
   logf_("build %s recognised, base %p", g_build->name, (void *)g_base);
   cmd_install(); /* control channel, only with RF2HOOK_CTL_PORT */
   pacing_install();
+  thread_names_install(); /* only with RF2HOOK_THREAD_NAMES=1 */
 
   parse_events();
   if (g_nevents == 0) {
