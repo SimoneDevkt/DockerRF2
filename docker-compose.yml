@@ -38,7 +38,7 @@ services:
       # Password of the manager's web interface (user: admin). Required.
       MANAGER_PASSWORD: ${MANAGER_PASSWORD:?set MANAGER_PASSWORD in the .env file}
       RF2_DIAGNOSTICS: ${RF2_DIAGNOSTICS:-0}
-      RF2HOOK_NET_SLEEP_MS: 50
+      RF2HOOK_NET_SLEEP_MS: "${RF2HOOK_NET_SLEEP_MS:-50}"
       RF2HOOK_IOCP_POLL_MS: "${RF2HOOK_IOCP_POLL_MS:-0}"
       RF2HOOK_IOCP_RELAY: "${RF2HOOK_IOCP_RELAY:-0}"
       RF2HOOK_FAST_MUTEX: "${RF2HOOK_FAST_MUTEX:-0}"

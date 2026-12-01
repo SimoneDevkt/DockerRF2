@@ -247,6 +247,10 @@ idle CPU load and `wineserver` IPC traffic:
   The DLL hooks `KERNEL32!SleepEx` via the IAT (`0x799398`), restricted to return address `0x5c7614`.
   It raises `ms <= 1` to `RF2HOOK_NET_SLEEP_MS` (default `50` ms, i.e. 20 Hz) and changes this ISI wait
   to non-alertable. Other `SleepEx` calls remain unchanged, and the 400 Hz simulation clock is untouched.
+  This thread is the ISI network pump: each pass polls the game sockets (`select`, i.e.
+  `IOCTL_AFD_POLL` under Wine) and processes the networking queues, so a packet from a client can wait
+  up to the whole pause before it is read. With 50 ms drivers saw a very variable ping; the value can
+  be set in `.env` (`RF2HOOK_NET_SLEEP_MS`, 0–50).
 - **Main 400 Hz simulation loop (`0x4b092c`–`0x4b0b1a`)**: paces ticks at `tick_count / 400.0` using
   `Sleep(remaining_ms - 0.499)` (`0x4b0a8e`) followed by a `Sleep(0)` spin-wait (`0x4b0ac5`). The DLL
   hooks `KERNEL32!Sleep` via the IAT (`0x799168`), restricted to return address `0x4b0acb`, turning
