@@ -175,6 +175,10 @@ Environment variables:
 | `RF2HOOK_JAR` | WebUI jar path instead of `Bin/rFactor2.jar` (several servers) |
 | `RF2HOOK_NET_SLEEP_MS` | minimum `SleepEx` interval in ms for the ISI networking thread (`0x5c760e`, default `50`; `0` disables) |
 | `RF2HOOK_MAIN_NOSPIN` | replace the main loop `Sleep(0)` spin-wait (`0x4b0ac5`) with `Sleep(1)` (default `1`; `0` disables) |
+| `RF2HOOK_IOCP_POLL_MS` | space the empty Boost.Asio IOCP polls of the main loop (`0x85a30`) by 1–20 ms (default `0`, disabled) |
+| `RF2HOOK_IOCP_RELAY=1` | serve those polls from a relay thread instead (see [CPU pacing](#cpu-pacing-wine); default off) |
+| `RF2HOOK_FAST_MUTEX=1` | handle the ISI networking mutexes as user-space locks (see [CPU pacing](#cpu-pacing-wine); default off) |
+| `RF2HOOK_THREAD_NAMES=1` | name the threads after their start routine; Wine shows the names as Linux thread names (diagnostics) |
 | `RF2HOOK_PROFILE=<s>` | allocation profiler (diagnostics only) |
 | `RF2HOOK_OFF=1` | proxy only |
 
@@ -262,6 +266,64 @@ measured two 120-second windows. With spacing set to 5 ms, container CPU fell fr
 `wineserver` CPU from 19.94% to 10.74%. Separate 20-second samples during those
 runs showed `remove_completion` falling from 7,961 to 1,843 requests. The
 session advanced in both runs. This test did not include connected clients.
+
+The polled port belongs to **Boost.Asio**: `0x858c0` is `win_iocp_io_context::do_one()` (completion
+key 1 = wake for dispatch, 2 = overlapped contains result, `0x102` = `WAIT_TIMEOUT`,
+`PostQueuedCompletionStatus` to wake waiters) and the main loop calls `poll()` once per tick, which
+explains the ~400 `remove_completion` requests per second. `shutdown()` (`0x85510`) drains the same
+port with a timeout at `0x8567c`.
+
+`RF2HOOK_IOCP_RELAY=1` replaces the spacing: when the poll site first sees a port, a relay thread
+(`rf2hook-iocp`) waits on it with an `INFINITE` timeout and copies every packet (result, last error,
+bytes, key, `OVERLAPPED`) in order into a 1,024-entry queue in memory. The calls at `0x85a30` and
+`0x8567c` are served from that queue with the results Windows would give: an empty poll costs no system
+call and a completion is seen at the same tick as before, without the delay of the spacing. The exe's
+`CloseHandle` is hooked so that when Boost.Asio closes the port the relay thread is stopped first
+(a marker packet), and the handle value can be reused. If the relay's own wait fails, the calls go
+straight to Wine again.
+
+**ISI networking mutexes.** A `WINEDEBUG=+server` trace with zero vehicles, on a host without ntsync
+(Docker Desktop, WSL 2 kernel 5.15; Esync/Fsync disabled), counted ~5,700 wineserver requests per
+second; ~4,800 came from the main thread: ~2,400 `select` + ~2,400 `release_mutex`, about six
+lock/unlock pairs per 400 Hz tick. They come from three small classes of the ISI networking layer
+(callers in `0x5c6600`–`0x5ce8a0`) that wrap an **anonymous** kernel mutex
+(`CreateMutexA(sa, FALSE, NULL)`):
+
+| Class | Constructor | Handle | `lock(timeout)` | `trylock` | `unlock` |
+|---|---|---|---|---|---|
+| A | `0xc3e80` | `+0x30` | `0xc3780` (timeout `+0x38`) | `0xc37c0` (1 ms) | `0xc3800` |
+| B | `0xc4390` | `+0x28` | `0xc3b10` (timeout `+0x30`) | `0xc3b50` (1 ms) | `0xc3b90` |
+| C | `0xc4430` | `+0x58` | — | `0xc3c00` (5 ms) | `0xc3c40` |
+
+Under Wine every one of those calls is a wineserver round trip (with ntsync, a system call).
+`RF2HOOK_FAST_MUTEX=1` hooks `CreateMutexA`, `WaitForSingleObject` and `ReleaseMutex` in the exe's IAT,
+restricted to the three creation sites, the five wait sites and the three release sites (each checked
+to be an `ff 15` call through the expected slot). Mutexes created there still get a real handle, but
+lock and unlock at those sites use a critical section registered for that handle: recursive and
+thread-owned like a mutex (`ReleaseMutex` from another thread fails with `ERROR_NOT_OWNER`), with timed
+waits done as `TryEnterCriticalSection` retries. It stays in user space unless two threads contend
+for the same lock. The registration is removed when the exe closes the handle.
+
+With both options the same trace counted **805** requests per second (main thread: 35). An
+interleaved comparison on that host (Brianza 10K practice, zero vehicles, two 120-second windows per
+variant, `RF2HOOK_IOCP_POLL_MS=5` as the baseline), percentages of one logical core:
+
+| Variant | Container | Dedicated | wineserver | Main thread |
+|---|---:|---:|---:|---:|
+| IOCP spacing 5 ms (run 1 / run 2) | 37.6 / 27.2 | 21.2 / 15.2 | 14.2 / 10.9 | 14.6 / 12.4 |
+| Relay + fast mutexes (run 1 / run 2) | 10.2 / 9.5 | 6.8 / 6.3 | 1.9 / 1.8 | 3.4 / 3.3 |
+
+The relay alone was indistinguishable from the 5 ms spacing on that host (within run-to-run noise);
+the gain comes from the mutexes. On a host with ntsync the mutex operations do not reach wineserver,
+so the gain there is expected to be smaller and has not been measured yet; neither option has been
+tested with connected clients. Both are off by default.
+
+`RF2HOOK_THREAD_NAMES=1` (diagnostics) names the exe's threads at creation after their start routine
+(`rf2+<rva>`; with the static CRT the routine is read from the `_beginthreadex` parameter) and, every
+minute, the other threads after their module (`msvcr1+21680` is the JVM's `_beginthreadex` stub,
+`steam_+…` Steam). Wine copies the names to `/proc/<pid>/task/<tid>/comm`, so `top -H` and `perf`
+show them. In the runs above every thread other than the main one and wineserver used less than
+0.6% of a core.
 
 ### Thread and JVM profiling (zero vehicles)
 
