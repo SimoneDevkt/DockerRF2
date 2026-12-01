@@ -54,6 +54,15 @@ On a kernel that provides the driver as a module, `sudo modprobe ntsync`
 creates the device if the module is installed.
 Use the same file pair for subsequent `up` commands to retain the device mapping.
 
+On a VPS, keeping the container on one CPU can cut the idle CPU use by about two thirds (every
+request from the game to Wine's `wineserver` is much cheaper when both run on the same virtual CPU;
+see [docs/technical-notes.md](docs/technical-notes.md#cpu-pacing-wine)). Add the optional file, and
+choose the CPU with `RF2_CPUSET` in `.env` (default `0`):
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.ntsync.yml -f docker-compose.cpuset.yml up -d
+```
+
 Ports to forward on the router: **54297 TCP+UDP, 64297 TCP, 64299 UDP**. A second server in the same
 container uses the same ports +10 (already published in `docker-compose.yml`).
 Do not expose 5397 (rF2 WebUI, no authentication) or the manager without a strong password.

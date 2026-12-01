@@ -18,6 +18,8 @@
  *  RF2HOOK_JAR     JVM classpath instead of Bin/rFactor2.jar (OSGi cache per server)
  *  RF2HOOK_IOCP_RELAY=1    serve the Boost.Asio IOCP polls from a relay thread (Wine CPU)
  *  RF2HOOK_FAST_MUTEX=1    ISI networking mutexes as user-space locks (Wine CPU)
+ *  RF2HOOK_NETCHECK_S=<s>  seconds between the Internet connectivity checks (default 1)
+ *  RF2HOOK_MAIN_BATCH_MS=<ms>  main loop wakes up at most every <ms> and runs the ticks due
  *  RF2HOOK_THREAD_NAMES=1  name the threads (visible as Linux thread names under Wine)
  *
  * Log: <installation>\UserData\Log\<RF2HOOK_LOG>
@@ -139,6 +141,11 @@ typedef struct {
    * and ReleaseMutex at these sites (each an `ff 15` call through the IAT slot, checked) */
   DWORD iat_createmutexa_rva, iat_wfso_rva, iat_releasemutex_rva;
   DWORD mutex_create_call[3], mutex_wait_call[5], mutex_release_call[3];
+  /* static CRT _beginthreadex: its CreateThread call, and the offset of the thread routine in the
+   * _tiddata block it passes as the parameter (thread names only) */
+  DWORD crt_thread_call_rva, crt_initaddr_off;
+  DWORD netcheck_sleep_call_rva; /* Sleep(1000) of the Internet connectivity test thread */
+  DWORD main_sleep_call_rva;     /* main loop Sleep(time to the next tick) */
 } Build;
 
 /* Addresses found with headless/tools/pe_find.py starting from ReconfigureServer (1134: 0x1404adfe0),
@@ -179,6 +186,10 @@ static const Build BUILDS[] = {
     {0xc3ec0, 0xc43d0, 0xc4470},
     {0xc3795, 0xc37d2, 0xc3b25, 0xc3b62, 0xc3c12},
     {0xc3813, 0xc3ba3, 0xc3c53},
+    /* _beginthreadex 0x2c0a30: CreateThread(…, _threadstartex 0x2c0bdc, ptd) at 0x2c0adc, ptd+0x90 = routine */
+    0x2c0adc, 0x90,
+    0x4b07b6,
+    0x4b0a8e,
   },
 };
 
@@ -507,9 +518,31 @@ static DWORD WINAPI sleepex_hook(DWORD ms, BOOL alertable) {
   return g_sleepex_orig(ms, alertable);
 }
 
+/* "rFactor2 Internet connectivity test thread" (0x4b0760): InternetCheckConnectionA("http://www.google.com",
+ * FLAG_ICC_FORCE_CONNECTION) then Sleep(1000), forever; the result is only used for a log line
+ * ("Server disconnection from network detected."). Under Wine every check is a TCP connection plus
+ * ~100 wineserver requests (socket, \DosDevices enumeration). RF2HOOK_NETCHECK_S lengthens the pause. */
+static uintptr_t g_netcheck_ret;
+static DWORD g_netcheck_ms;
+
+/* Main loop tick batching (RF2HOOK_MAIN_BATCH_MS). The loop sleeps at 0x4b0a8e for the time left
+ * until the next 1/400 s tick, then waits for it with Sleep(0) at 0x4b0ac5 (Sleep(1) with NOSPIN);
+ * when it is behind it runs the missed ticks back to back with Sleep(0) at 0x4b0a8e, and only drops
+ * ticks beyond 0.25 s. Under Wine Sleep(0) is getrusage + sched_yield + getrusage and every sleep is
+ * a timer wake-up. With batching, Sleep(0) at 0x4b0a8e returns at once and a real pause lasts at least
+ * the batch: the loop wakes up once per batch and runs the ticks due, at the same 400 Hz on average. */
+static uintptr_t g_main_sleep_ret;
+static DWORD g_main_batch_ms;
+
 static VOID WINAPI sleep_hook(DWORD ms) {
-  if ((uintptr_t)__builtin_return_address(0) == g_main_spin_ret && ms == 0)
+  uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+  if (ret == g_main_sleep_ret && g_main_sleep_ret) {
+    if (ms == 0 || ms > 1000) return; /* yield only (or a negative time converted): skip it */
+    if (ms < g_main_batch_ms) ms = g_main_batch_ms;
+  } else if (ret == g_main_spin_ret && ms == 0)
     ms = 1;
+  else if (ret == g_netcheck_ret && g_netcheck_ret && ms == 1000)
+    ms = g_netcheck_ms;
   g_sleep_orig(ms);
 }
 
@@ -952,11 +985,34 @@ static void pacing_install(void) {
   }
   int nospin = 1;
   if (GetEnvironmentVariableA("RF2HOOK_MAIN_NOSPIN", v, sizeof v) && v[0] == '0') nospin = 0;
-  if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6)) {
-    void *fn = (void *)GetProcAddress(k32, "Sleep");
+  if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6))
     g_main_spin_ret = g_base + g_build->main_spin_call_rva + 6;
-    if (fn && patch_iat(g_build->iat_sleep_rva, fn, (void *)sleep_hook, (void **)&g_sleep_orig))
-      logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+  long netcheck_s = 0;
+  if (GetEnvironmentVariableA("RF2HOOK_NETCHECK_S", v, sizeof v)) {
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e != v && !*e && n >= 1 && n <= 3600) netcheck_s = n;
+  }
+  if (netcheck_s && is_iat_call(g_build->netcheck_sleep_call_rva, g_build->iat_sleep_rva)) {
+    g_netcheck_ret = g_base + g_build->netcheck_sleep_call_rva + 6;
+    g_netcheck_ms = (DWORD)netcheck_s * 1000;
+  }
+  long batch_ms = 0;
+  if (GetEnvironmentVariableA("RF2HOOK_MAIN_BATCH_MS", v, sizeof v)) {
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e != v && !*e && n >= 1 && n <= 20) batch_ms = n;
+  }
+  if (batch_ms && is_iat_call(g_build->main_sleep_call_rva, g_build->iat_sleep_rva)) {
+    g_main_sleep_ret = g_base + g_build->main_sleep_call_rva + 6;
+    g_main_batch_ms = (DWORD)batch_ms;
+  }
+  void *sleep_addr = (void *)GetProcAddress(k32, "Sleep");
+  if ((g_main_spin_ret || g_netcheck_ret || g_main_sleep_ret) && sleep_addr &&
+      patch_iat(g_build->iat_sleep_rva, sleep_addr, (void *)sleep_hook, (void **)&g_sleep_orig)) {
+    if (g_main_spin_ret) logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+    if (g_main_sleep_ret) logf_("CPU pacing: main loop ticks batched, pauses of at least %ld ms", batch_ms);
+    if (g_netcheck_ret) logf_("CPU pacing: Internet connectivity test every %ld s instead of 1 s", netcheck_s);
   }
   /* IOCP: the relay (RF2HOOK_IOCP_RELAY=1) removes the empty polls; the spacing
    * (RF2HOOK_IOCP_POLL_MS) only applies to ports the relay does not serve */
@@ -996,8 +1052,8 @@ static void pacing_install(void) {
 }
 
 /* Exe threads: named after their start routine when they are created. With the static CRT,
- * _beginthreadex passes its own stub to CreateThread and the routine as the first field of the
- * parameter: if that field points into executable code of the exe, it is used instead. */
+ * _beginthreadex passes its own stub to CreateThread and the routine inside its _tiddata parameter:
+ * for that call site the routine is read from there, if it points into executable code of the exe. */
 typedef HANDLE (WINAPI *createthread_fn)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
 static createthread_fn g_createthread_orig;
 
@@ -1014,17 +1070,15 @@ static int in_exe_code(uintptr_t a) {
 static HANDLE WINAPI createthread_hook(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE start,
                                        LPVOID param, DWORD flags, LPDWORD tid) {
   uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+  /* read before the thread starts: the CRT stub may free its parameter */
+  uintptr_t routine = (uintptr_t)start, field = 0;
+  if (caller == g_base + g_build->crt_thread_call_rva + 6 && param) {
+    field = *(const uintptr_t *)((const BYTE *)param + g_build->crt_initaddr_off);
+    if (in_exe_code(field)) routine = field;
+  }
   DWORD id = 0;
   HANDLE h = g_createthread_orig(sa, stack, start, param, flags, tid ? tid : &id);
   if (!h) return h;
-  uintptr_t routine = (uintptr_t)start, field = 0;
-  MEMORY_BASIC_INFORMATION mbi;
-  if (param && VirtualQuery(param, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
-      !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-      (uintptr_t)param + sizeof(void *) <= (uintptr_t)mbi.BaseAddress + mbi.RegionSize) {
-    field = *(const uintptr_t *)param;
-    if (in_exe_code(routine) && in_exe_code(field)) routine = field;
-  }
   char name[16];
   if (in_exe_code(routine))
     snprintf(name, sizeof name, "rf2+%llx", (unsigned long long)(routine - g_base));
@@ -1052,6 +1106,9 @@ static void name_other_threads(ntqit_fn ntqit, getdesc_fn getdesc) {
     if (!t) continue;
     PWSTR desc = NULL;
     int named = SUCCEEDED(getdesc(t, &desc)) && desc && desc[0];
+    /* A name given right at creation may not reach Linux (Wine does not know the thread's Linux id
+     * until it runs, and the thread keeps its creator's name): set it again, cheap and idempotent. */
+    if (named && g_setdesc) g_setdesc(t, desc);
     if (desc) LocalFree(desc);
     void *start = NULL;
     if (!named && ntqit(t, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof start, NULL) == 0) {

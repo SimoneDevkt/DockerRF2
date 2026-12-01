@@ -1,0 +1,6 @@
+services:
+  rfactor2:
+    # Keep the dedicated server, wineserver and the manager on one CPU: under Wine every
+    # wineserver request is a pipe round trip, which costs much more when the two ends run on
+    # different (virtual) CPUs. RF2_CPUSET picks the CPU(s), e.g. "1" or "2-3".
+    cpuset: "${RF2_CPUSET:-0}"

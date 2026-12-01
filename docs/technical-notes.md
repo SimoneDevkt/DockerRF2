@@ -178,6 +178,8 @@ Environment variables:
 | `RF2HOOK_IOCP_POLL_MS` | space the empty Boost.Asio IOCP polls of the main loop (`0x85a30`) by 1–20 ms (default `0`, disabled) |
 | `RF2HOOK_IOCP_RELAY=1` | serve those polls from a relay thread instead (see [CPU pacing](#cpu-pacing-wine); default off) |
 | `RF2HOOK_FAST_MUTEX=1` | handle the ISI networking mutexes as user-space locks (see [CPU pacing](#cpu-pacing-wine); default off) |
+| `RF2HOOK_NETCHECK_S=<s>` | seconds between the Internet connectivity checks (1–3600; default `0` keeps 1 s, see [CPU pacing](#cpu-pacing-wine)) |
+| `RF2HOOK_MAIN_BATCH_MS=<ms>` | the main loop wakes up at most every 1–20 ms and runs the ticks due (default `0`, off; see [CPU pacing](#cpu-pacing-wine)) |
 | `RF2HOOK_THREAD_NAMES=1` | name the threads after their start routine; Wine shows the names as Linux thread names (diagnostics) |
 | `RF2HOOK_PROFILE=<s>` | allocation profiler (diagnostics only) |
 | `RF2HOOK_OFF=1` | proxy only |
@@ -318,12 +320,67 @@ the gain comes from the mutexes. On a host with ntsync the mutex operations do n
 so the gain there is expected to be smaller and has not been measured yet; neither option has been
 tested with connected clients. Both are off by default.
 
+**Internet connectivity test.** The thread "rFactor2 Internet connectivity test thread" (`0x4b0760`)
+loops on `InternetCheckConnectionA("http://www.google.com", FLAG_ICC_FORCE_CONNECTION)` and
+`Sleep(1000)` (`0x4b07b6`); the result is only used to log "Server disconnection from network
+detected.". Under Wine each check is a DNS lookup, a TCP connection and ~100 wineserver requests
+(socket ioctls, and an enumeration of every `\DosDevices` symbolic link); these do not go away with
+ntsync. `RF2HOOK_NETCHECK_S=60` turns that pause into 60 s; in the trace above the total fell from
+836 to 746 requests per second and the directory and symlink requests disappeared.
+
+**Main loop tick batching.** The 400 Hz loop (`0x4b092c`–`0x4b0b1a`) sleeps at `0x4b0a8e` for the
+time left to the next tick minus 0.499 ms, then waits for the tick at `0x4b0ac5`; when it is behind it
+runs the missed ticks back to back (with `Sleep(0)` at `0x4b0a8e`) and only drops ticks beyond 0.25 s
+(constant `-0.25` at `0x8768e0`). Under Wine `Sleep(0)` is `NtYieldExecution`, i.e. `getrusage` +
+`sched_yield` + `getrusage`, and every pause is a timer wake-up: about a thousand per second.
+`RF2HOOK_MAIN_BATCH_MS=10` makes `Sleep(0)` at `0x4b0a8e` return at once and every real pause there
+last at least 10 ms: the loop wakes about 100 times per second and runs the ticks due (four on
+average), so the simulation still advances 400 ticks per second (session time / wall time stayed
+0.99–1.01 in every run). The server sends its packets in bursts of up to 10 ms; this has not been
+tested with clients yet.
+
+**VPS with ntsync.** On a KVM VPS (4 vCPU AMD EPYC, kernel 7.0, `/dev/ntsync`, `kvm-clock`, no steal
+time) with the same track and zero vehicles, the order of importance differs from the host without
+ntsync above. Container CPU in % of one core, interleaved runs:
+
+| Variant | Runs | Container |
+|---|---:|---:|
+| IOCP spacing 5 ms (production) | 80.6, 77.4, 73.9, 69.8 | 75.4 |
+| IOCP relay | 51.4, 56.3 | 53.9 |
+| Fast mutexes (with 5 ms spacing) | 83.5, 69.3 | 76.4 |
+| Relay + fast mutexes + `NETCHECK_S=60` | 50.6, 54.5 | 52.6 |
+| … + `MAIN_BATCH_MS=10` | 42.1, 52.8 | 47.4 |
+
+With ntsync the mutexes never reach wineserver, so the fast mutexes change nothing there, while
+`remove_completion` was the main wineserver request and the relay removes it. What remained was
+dominated by the cost of each wineserver round trip, not by their number: `perf` on wineserver put
+37.7% of its time in `__pv_queued_spin_lock_slowpath` under `epoll_wait` → `ep_poll` (the epoll lock,
+taken from the CPU of each client that writes a request), and the ISI networking thread spent 79% of
+its time in the kernel for about 43 requests per second (6.8% of a core). Every request crosses
+virtual CPUs, and on this VPS the paravirtual spinlock contention makes that very expensive.
+
+Keeping the whole container on one vCPU removes it (`docker-compose.cpuset.yml`, `RF2_CPUSET`). All
+options above enabled:
+
+| CPU set | Container (2 runs) | wineserver | Track ready after |
+|---|---:|---:|---:|
+| none (4 vCPU) | 53.9, 52.7 | 10.7, 10.6 | 107 s, 118 s |
+| one vCPU | **16.9, 18.0** | **1.0, 0.9** | **36 s, 40 s** |
+| two vCPU | 40.7, 35.3 | 7.2, 6.4 | 102 s, 91 s |
+
+Loading the event is also three times faster on one vCPU: it is made of thousands of wineserver
+requests too. On one vCPU, the production configuration (5 ms IOCP spacing only) used 29.1% and 27.9%,
+all options 17.3% and 25.5%: the CPU set alone gives most of the gain, the options about a quarter
+more. Whether one vCPU is enough with many connected clients has not been measured.
+
 `RF2HOOK_THREAD_NAMES=1` (diagnostics) names the exe's threads at creation after their start routine
 (`rf2+<rva>`; with the static CRT the routine is read from the `_beginthreadex` parameter) and, every
 minute, the other threads after their module (`msvcr1+21680` is the JVM's `_beginthreadex` stub,
 `steam_+…` Steam). Wine copies the names to `/proc/<pid>/task/<tid>/comm`, so `top -H` and `perf`
-show them. In the runs above every thread other than the main one and wineserver used less than
-0.6% of a core.
+show them (each scan sets the names again: a name given at creation does not reach Linux if the
+thread has not started yet). In the local runs above every thread other than the main one and
+wineserver used less than 0.6% of a core; on the VPS the ISI networking thread (`rf2+5c74a0`) used
+5–8% until the container was kept on one vCPU.
 
 ### Thread and JVM profiling (zero vehicles)
 
