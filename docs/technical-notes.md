@@ -208,9 +208,17 @@ real client; `stripGraphics: false` in the manager restores the full load if som
   `sub rsp,0x678`, bytes checked). If anything does not match, the filter turns itself off.
 - Everything is skipped except: what `VehGraphics::Init` looks up by name (`SLOT*`, `LFTIRE`,
   `RFTIRE`, `LRTIRE`, `RRTIRE`, `VEHICLE` — otherwise `Could not find instance "SLOT104"`), the sector,
-  finish and pit polygons (`XSECTOR*`, `XFINISH`, `XPIT*`) and **one** real `HATTARGET` and **one** real
-  `COLLTARGET` instance. With none, the collision BVH is degenerate and its recursive traversal ends in
-  a **stack overflow** (`c00000fd`) without messages.
+  finish and pit polygons (`XSECTOR*`, `XFINISH`, `XPIT*`), the `TEMPNETVEH` placeholders
+  (`MULTICAR_MT.GMT`, one per player slot) and **one** real `HATTARGET` and **one** real `COLLTARGET`
+  instance. With none, the collision BVH is degenerate and its recursive traversal ends in a **stack
+  overflow** (`c00000fd`) without messages.
+- Only the track scene is filtered, i.e. the parser calls made while the event is prepared (the
+  preparation hook). The same parser loads a `TEMPNETVEH` again when a driver joins. Before this rule
+  (and the `TEMPNETVEH` entry) the third driver to join crashed the server: the placeholder had been
+  skipped once the "one `COLLTARGET`" quota was used, and `VehGraphics::Init` failed with "Unable to
+  create primitive SLOT002, LFTIRE, RFTIRE, LRTIRE, or RRTIRE: Wrong GMT version for primitive",
+  followed by `onFatalError 11`. Keeping the placeholders loads 20 more meshes (106 instead of 86 on
+  Brianza 10K) with no measurable change in memory.
 - The collision BVH is cached in `UserData/Log/CBash/<track>.cbash`, keyed by track name only. A cache
   built with a different set of meshes is reused as is (and a cache built with too few meshes crashes
   later starts), so the manager deletes the `.cbash` files whenever the mode changes

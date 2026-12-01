@@ -128,7 +128,7 @@ export async function prepareJarDir(installDir, webuiPort) {
 
 // Version of the DLL's mesh filter rules (rf2hook.c, must_keep and gmt_hook): increase it when they
 // change, so that the collision cache built with the old rules is rebuilt.
-export const STRIPPED_MODE = 'stripped-3';
+export const STRIPPED_MODE = 'stripped-4';
 
 // Collision cache of the dedicated server (UserData/Log/CBash/<track>.cbash). The server binds it to
 // the track name only: if the set of loaded meshes changes (DLL filter on or off) it would reuse the

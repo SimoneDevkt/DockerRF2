@@ -226,6 +226,8 @@ typedef void (*assign_fn)(void *dst, const char *src);
 typedef void (*push_fn)(void *list, void *item);
 typedef void *(*first_fn)(void *list);
 static prep_fn g_prep_orig;
+/* set while the event is prepared, i.e. while the track scene is loaded (main thread) */
+static volatile int g_scene_loading;
 #define GAME(T, f) ((T)(g_base + g_build->f.rva))
 
 #define MAX_EVENTS 32
@@ -262,7 +264,9 @@ static void gmt_report(void);
 static uint64_t prep_hook(void *self, void *a2, void *a3, void *a4) {
   void *head = *(void **)((BYTE *)self + g_build->list_off);
   if (!head) fill_event_list(self);
+  g_scene_loading = 1;
   uint64_t r = g_prep_orig(self, a2, a3, a4);
+  g_scene_loading = 0;
   logf_("event preparation: %s", (r & 0xff) ? "ok" : "FAILED");
   gmt_report();
   return r;
@@ -304,7 +308,9 @@ static const char *instance_name(const int *a5) {
 static int must_keep(const char *inst) {
   /* VehGraphics::Init (1134: 0x513470) looks up by name SLOT%03d (car placeholders), their wheels
    * LFTIRE/RFTIRE/LRTIRE/RRTIRE and VEHICLE: without them, "Could not find instance" and a crash */
-  static const char *const keep[] = {"LFTIRE", "RFTIRE", "LRTIRE", "RRTIRE", "VEHICLE"};
+  /* TEMPNETVEH (MULTICAR_MT.GMT, COLLTARGET) is parsed when a driver joins: skipping it makes the
+   * driver's SLOT%03d primitive fail ("Wrong GMT version for primitive", fatal error 11) */
+  static const char *const keep[] = {"LFTIRE", "RFTIRE", "LRTIRE", "RRTIRE", "VEHICLE", "TEMPNETVEH"};
   /* sector, finish and pit polygons (XSECTOR1/2, XFINISH, XPITIN, XPITOUT): they go into the
    * collision BVH (Collision.cpp, "missing sector polys") and are needed for timing. Without them
    * the BVH is degenerate and the server ends in a stack overflow (0x5eaf70 / 0x44b080) */
@@ -317,7 +323,10 @@ static int must_keep(const char *inst) {
 }
 
 static int gmt_hook(void *obj, const char *file, void *a3, void *a4, int a5, uint32_t flags) {
-  if ((uintptr_t)__builtin_return_address(0) == g_base + g_build->scene_ret_rva) {
+  /* Only the track scene, loaded while the event is prepared, is filtered. The same parser also loads
+   * the cars of the drivers who join later (TEMPNETVEH): those must load as they are. Without the
+   * preparation hook (no RF2_EVENTS) every call from the parser is filtered, as before. */
+  if ((uintptr_t)__builtin_return_address(0) == g_base + g_build->scene_ret_rva && (g_scene_loading || !g_prep_orig)) {
     const char *inst = instance_name(&a5);
     if (!inst) {
       static int warned;
