@@ -135,6 +135,13 @@ The rf2hook DLL exposes the dispatcher and the server chat through a local contr
   finds and rewrites the file on shutdown, keeping the values set while it was stopped; entries of
   removed DLLs stay. The stock `StockCarRules.dll`, once enabled, stays loaded and writes
   `UserData/Log/StockCarRulesPluginLog0.txt`.
+- A plugin whose imports are missing is skipped with `Could not load plugin Bin64\Plugins\X.dll with
+  LoadLibrary(); GetLastError()=126` (module not found). `objdump -p X.dll | grep "DLL Name"` lists the
+  imports. `libmariadb.dll` (MariaDB Connector/C 64-bit) is in the prefix's `system32`, with its
+  authentication plugins in `C:\mariadb\plugin` (`MARIADB_PLUGIN_DIR`). A DLL in `Bin64` (the
+  executable's folder) takes precedence over `system32`.
+- Connector/C on Windows connects to `localhost` over TCP (only `.` selects a named pipe), so
+  `RF2_TCP_FORWARDS` can relay a fixed `localhost:3306` to another host.
 
 ## Running without a window (`+ui=NONE`)
 

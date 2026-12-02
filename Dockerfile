@@ -5,6 +5,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x
 COPY headless /src/headless
 RUN sh /src/headless/build.sh /out
 
+# ---- MariaDB Connector/C for Windows x64 (libmariadb.dll, LGPL-2.1) ----
+# Plugins that write to MySQL/MariaDB import libmariadb.dll. MariaDB no longer publishes Windows
+# builds of Connector/C on its own: the official server zip ships the same client library and its
+# authentication plugins. Only the client files reach the final image.
+FROM debian:bookworm-slim AS libmariadb
+ARG MARIADB_VER=11.8.10
+ARG MARIADB_SHA256=05d04b46763ea3dc9111bfc82dc061e0a158c682a73d31ba34b13f2653c88d17
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL "https://archive.mariadb.org/mariadb-${MARIADB_VER}/winx64-packages/mariadb-${MARIADB_VER}-winx64.zip" -o /tmp/mariadb.zip \
+ && echo "${MARIADB_SHA256}  /tmp/mariadb.zip" | sha256sum -c - \
+ && d="mariadb-${MARIADB_VER}-winx64/lib" \
+ && unzip -j /tmp/mariadb.zip "$d/libmariadb.dll" -d /out \
+ && unzip -j /tmp/mariadb.zip "$d/plugin/caching_sha2_password.dll" "$d/plugin/sha256_password.dll" \
+      "$d/plugin/client_ed25519.dll" "$d/plugin/parsec.dll" -d /out/plugin \
+ && rm /tmp/mariadb.zip
+
 # ---- Server: rFactor 2 Dedicated under Wine, no desktop or VNC ----
 # Debian 12 (bookworm-slim) with Kron4ek Wine 11.23 staging-tkg (WoW64).
 # Prefer NT synchronization (ntsync) on Linux >= 6.14; Esync/Fsync remain opt-in for older kernels
@@ -69,6 +86,12 @@ RUN sed -i 's/^Components: main.*/Components: main contrib non-free non-free-fir
 # the manager downloads it from Steam (app 400300, anonymous login) into the rf2-server volume
 # mounted here (RF2_AUTO_INSTALL below).
 RUN mkdir -p /home/usr/rf2
+
+# libmariadb.dll in system32 of the server's prefix: found by any plugin that imports it, while a
+# copy in the server's Bin64 still takes precedence. Wine passes MARIADB_PLUGIN_DIR to the server.
+COPY --from=libmariadb /out/libmariadb.dll /root/.wine/drive_c/windows/system32/libmariadb.dll
+COPY --from=libmariadb /out/plugin /root/.wine/drive_c/mariadb/plugin
+ENV MARIADB_PLUGIN_DIR='C:\mariadb\plugin'
 
 # ---- rF2 Server Manager (Node.js) ----
 # Official Node binary from the node image (needs glibc >= 2.28, fine on Ubuntu 20.04)

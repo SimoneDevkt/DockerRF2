@@ -27,6 +27,9 @@ services:
       - 64307:64307
       - 64308:64308/udp
       - 64309:64309/udp
+    # host.docker.internal = the Docker host, e.g. as the target of RF2_TCP_FORWARDS
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       # Server installation (installed content, profiles, results): survives rebuilds. On the first
       # start Docker initialises it with the content of the image.
@@ -39,6 +42,7 @@ services:
       MANAGER_PASSWORD: ${MANAGER_PASSWORD:?set MANAGER_PASSWORD in the .env file}
       RF2_DIAGNOSTICS: ${RF2_DIAGNOSTICS:-0}
       RF2_PLUGIN_MANAGEMENT: ${RF2_PLUGIN_MANAGEMENT:-0}
+      RF2_TCP_FORWARDS: ${RF2_TCP_FORWARDS:-}
       RF2HOOK_NET_SLEEP_MS: "${RF2HOOK_NET_SLEEP_MS:-50}"
       RF2HOOK_IOCP_POLL_MS: "${RF2HOOK_IOCP_POLL_MS:-0}"
       RF2HOOK_IOCP_RELAY: "${RF2HOOK_IOCP_RELAY:-0}"
@@ -47,5 +51,21 @@ services:
       RF2HOOK_MAIN_BATCH_MS: "${RF2HOOK_MAIN_BATCH_MS:-0}"
       RF2HOOK_THREAD_NAMES: "${RF2HOOK_THREAD_NAMES:-0}"
 
+  # Optional database for plugins that write to MySQL/MariaDB. Started only with the "mariadb"
+  # profile (COMPOSE_PROFILES=mariadb in .env); the plugins reach it with RF2_TCP_FORWARDS=3306=mariadb:3306.
+  # The port is not published: add "ports: [127.0.0.1:3306:3306]" to reach it from the host.
+  mariadb:
+    image: mariadb:11.8
+    profiles: [mariadb]
+    restart: always
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-}
+      MARIADB_USER: ${MARIADB_USER:-}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-}
+    volumes:
+      - mariadb-data:/var/lib/mysql
+
 volumes:
   rf2-server:
+  mariadb-data:

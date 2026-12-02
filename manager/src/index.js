@@ -22,6 +22,7 @@ import { ServerUpdater } from './serverupdate.js';
 import { SystemSampler } from './sysstats.js';
 import { DiagnosticSampler, PERF_INTERVAL_MS } from './perfstats.js';
 import { removeComponent, removeMod } from './remove.js';
+import { parseForwards, startForwards } from './forwards.js';
 import { L, errEn, textEn } from './i18n.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -846,6 +847,13 @@ const server = http.createServer(async (req, res) => {
 // Large uploads take longer than Node's default 5 minutes for a whole request.
 // The headers limit (headersTimeout) stays; access is password protected anyway.
 server.requestTimeout = 0;
+
+// Before any server starts: plugins connect to these addresses as soon as they are loaded.
+try {
+  await startForwards(parseForwards(process.env.RF2_TCP_FORWARDS));
+} catch (e) {
+  console.error(`RF2_TCP_FORWARDS: ${e.message}; no TCP forward started`);
+}
 
 for (const cfg of await store.load()) attach(cfg);
 await workshop.init();

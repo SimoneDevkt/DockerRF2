@@ -91,6 +91,21 @@ trust. They run with the dedicated server's permissions. Stop the affected insta
 changes and restart explicitly afterwards. DLLs are shared by instances using the same installation.
 Settings belong to each profile. New DLLs start disabled in the existing profiles managed by the UI.
 
+Some plugins connect to a server whose address is fixed in the DLL, typically a MySQL/MariaDB
+database on `localhost`. Inside the container `localhost` is the container itself:
+`RF2_TCP_FORWARDS` makes the manager listen there and relay the connections elsewhere.
+
+| Database | `.env` |
+|---|---|
+| Optional `mariadb` service of the compose file | `COMPOSE_PROFILES=mariadb`, `MARIADB_*` and `RF2_TCP_FORWARDS=3306=mariadb:3306` |
+| On the Docker host | `RF2_TCP_FORWARDS=3306=host.docker.internal:3306`; the database must listen on the Docker bridge, not only on 127.0.0.1 |
+| Remote | `RF2_TCP_FORWARDS=3306=db.example.com:3306` |
+
+The database sees the connections coming from the container or the host, not from `localhost`, so
+the plugin's user needs a grant for that address (e.g. `'user'@'%'`). The forward does not add
+encryption: across the Internet use a VPN or an SSH tunnel. The image includes `libmariadb.dll`
+(MariaDB Connector/C x64, with its authentication plugins), which these plugins usually import.
+
 ## Documentation
 
 - [manager/README.md](manager/README.md) — the web manager: features, configuration, known join issues
@@ -101,7 +116,9 @@ Settings belong to each profile. New DLLs start disabled in the existing profile
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). The Docker image also contains MariaDB Connector/C (`libmariadb.dll` and its
+client authentication plugins), distributed under the LGPL-2.1 and taken unmodified from the
+official MariaDB Windows x64 package.
 
 ## Disclaimer
 
