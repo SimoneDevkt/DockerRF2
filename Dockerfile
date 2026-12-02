@@ -1,9 +1,12 @@
 # ---- rf2hook DLL (runs the dedicated server without a window, see headless/) ----
 FROM debian:bookworm-slim AS rf2hook
-RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 \
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY headless /src/headless
 RUN sh /src/headless/build.sh /out
+# rf2LiveWeather plugin (plugins/rf2LiveWeather): unit tests, then the DLL and its test harness
+COPY plugins/rf2LiveWeather /src/plugins/rf2LiveWeather
+RUN sh /src/plugins/rf2LiveWeather/build.sh /out/rf2LiveWeather
 
 # ---- MariaDB Connector/C for Windows x64 (libmariadb.dll, LGPL-2.1) ----
 # Plugins that write to MySQL/MariaDB import libmariadb.dll. MariaDB no longer publishes Windows
@@ -102,6 +105,8 @@ COPY manager/public /opt/rf2-manager/public
 COPY manager/templates /opt/rf2-manager/templates
 COPY manager/catalog /opt/rf2-manager/catalog
 COPY --from=rf2hook /out/steam_api64.dll /opt/rf2-manager/rf2hook/steam_api64.dll
+COPY --from=rf2hook /out/rf2LiveWeather/rf2LiveWeather.dll /out/rf2LiveWeather/rf2LiveWeather.ini \
+     /out/rf2LiveWeather/rF2GeoData.xml /out/rf2LiveWeather/harness.exe /opt/rf2-manager/plugins/rf2LiveWeather/
 
 ENV HOST=0.0.0.0 \
     PORT=8080 \

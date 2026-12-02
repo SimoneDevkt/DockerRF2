@@ -280,7 +280,7 @@ export async function readComponentDetails(installDir, component) {
         if (!(await exists(p))) continue;
         const text = await fs.readFile(p, 'latin1');
         if (ext === '.gdb') {
-          const f = parseGmotorFields(text, ['TrackName', 'EventName', 'VenueName']);
+          const f = parseGmotorFields(text, ['TrackName', 'EventName', 'VenueName', 'Latitude', 'Longitude', 'Altitude']);
           if (f.EventName) items.push({ id: path.basename(n, ext).toUpperCase(), ...f });
         } else {
           const f = parseGmotorFields(text, ['Description', 'Classes', 'Team', 'Number', 'Driver']);

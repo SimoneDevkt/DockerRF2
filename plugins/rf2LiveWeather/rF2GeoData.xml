@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Track coordinates for rf2LiveWeather (same format as the older rf2WeatherPlugin).
+     Name: the track name rF2 reports (see "Track detected" in the log), the .gdb's TrackName or
+     EventName, or the .gdb file name; case, spaces and punctuation are ignored. -->
+<rF2TrackGeoData>
+  <TrackGeoData>
+    <rF2TrackData Name="SEBRING_12H_RC">
+      <Longitude>-81.347</Longitude>
+      <Latitude>27.4553</Latitude>
+      <Altitude>0</Altitude>
+    </rF2TrackData>
+    <rF2TrackData Name="DPARK_GP">
+      <Longitude>-1.3788</Longitude>
+      <Latitude>52.8305</Latitude>
+      <Altitude>0</Altitude>
+    </rF2TrackData>
+    <rF2TrackData Name="LEMANS">
+      <Longitude>0.2270</Longitude>
+      <Latitude>47.9390</Latitude>
+      <Altitude>0</Altitude>
+    </rF2TrackData>
+  </TrackGeoData>
+</rF2TrackGeoData>

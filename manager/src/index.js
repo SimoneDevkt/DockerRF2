@@ -23,7 +23,8 @@ import { SystemSampler } from './sysstats.js';
 import { DiagnosticSampler, PERF_INTERVAL_MS } from './perfstats.js';
 import { removeComponent, removeMod } from './remove.js';
 import { parseForwards, startForwards } from './forwards.js';
-import { L, errEn, textEn } from './i18n.js';
+import { TrackGeoCache, prepareTrackGeo } from './trackgeo.js';
+import { L, errEn, fromErr, textEn } from './i18n.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -41,6 +42,7 @@ if (HOST !== '127.0.0.1' && HOST !== 'localhost' && !PASSWORD) {
 const DATA_DIR = process.env.DATA_DIR ?? path.join(ROOT, 'data');
 const store = new Store(DATA_DIR);
 const workshop = new Workshop(DATA_DIR);
+const trackGeo = new TrackGeoCache(DATA_DIR);
 const updater = new ServerUpdater();
 const eventStore = new events.EventStore(DATA_DIR);
 const instances = new Map();
@@ -54,7 +56,7 @@ function broadcast(event, data) {
 
 function attach(cfg) {
   const inst = new Instance(cfg, { diagnostics: !!diagnostics, beforeStart: checkStart,
-    prepareProfile: initializePluginProfile, preflight: logGetModPreflight });
+    prepareProfile: initializePluginProfile, preflight: async i => { await logGetModPreflight(i); await prepareLiveWeather(i); } });
   inst.on('status', s => broadcast('status', s));
   inst.on('live', live => broadcast('live', { id: cfg.id, ...live }));
   inst.on('log', entry => broadcast('log', { id: cfg.id, ...entry }));
@@ -400,6 +402,24 @@ async function logGetModPreflight(inst) {
     }
   } catch (e) {
     inst.log(L('GetMod: verifica preliminare dei contenuti non disponibile', 'GetMod: content preflight unavailable'));
+  }
+}
+
+// rf2LiveWeather: coordinates of the event's tracks from their .gdb files (see trackgeo.js)
+async function prepareLiveWeather(inst) {
+  try {
+    const r = await prepareTrackGeo(inst.config.installDir, inst.config, trackGeo);
+    if (!r) return;
+    for (const t of r.tracks) {
+      const where = t.layouts.map(g => `${g.lat}, ${g.lon}`).filter((v, i, a) => a.indexOf(v) === i).join('; ');
+      inst.log(L(`rf2LiveWeather: coordinate di ${t.name} v${t.version}: ${where}`, `rf2LiveWeather: coordinates of ${t.name} v${t.version}: ${where}`));
+    }
+    for (const name of r.missing) {
+      inst.log(L(`rf2LiveWeather: nessuna coordinata nei .gdb di ${name} (aggiungila a rF2GeoData.xml)`,
+        `rf2LiveWeather: no coordinates in the .gdb files of ${name} (add it to rF2GeoData.xml)`));
+    }
+  } catch (e) {
+    inst.log(fromErr(e, m => `rf2LiveWeather: coordinate delle piste non disponibili (${m})`, m => `rf2LiveWeather: track coordinates unavailable (${m})`));
   }
 }
 

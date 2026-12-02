@@ -106,6 +106,11 @@ the plugin's user needs a grant for that address (e.g. `'user'@'%'`). The forwar
 encryption: across the Internet use a VPN or an SSH tunnel. The image includes `libmariadb.dll`
 (MariaDB Connector/C x64, with its authentication plugins), which these plugins usually import.
 
+The image also ships [rf2LiveWeather](plugins/rf2LiveWeather/README.md)
+(`/opt/rf2-manager/plugins/rf2LiveWeather/`), a plugin that applies the real weather of the track's
+location. When it is installed, the manager writes the coordinates of the event's tracks for it
+before each start.
+
 ## Documentation
 
 - [manager/README.md](manager/README.md) — the web manager: features, configuration, known join issues
