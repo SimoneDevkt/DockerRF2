@@ -771,9 +771,26 @@ async function loadGetMod(inst) {
       if (c.base.mas) parts.push(t('getmod.baseMas', c.base.mas));
     }
     list.append(h('li', {}, `${c.name} v${c.version} · ${parts.join(' · ')}`, h('div', {}, packages(c.packages)),
-      c.base ? h('div', {}, t('getmod.basePackage', { state: packages(c.base.packages) })) : null));
+      c.base ? h('div', {}, t('getmod.basePackage', { state: packages(c.base.packages) })) : null,
+      ...getModWarnings(c, info).map(text => h('div', { class: 'warn-text' }, text))));
   }
   panel.append(list);
+  if (info.components.length) {
+    panel.append(h('p', { class: 'muted' }, t('getmod.hintClientPackage',
+      { files: [...new Set(info.components.map(c => `${c.name}.rfcmp`))].join(', ') })));
+  }
+}
+
+// Limits of rF2's automatic downloads (build 1134), see docs/technical-notes.md
+function getModWarnings(c, info) {
+  const out = [];
+  if (c.downloadable === false) out.push(t('getmod.warnNotDownloadable'));
+  if (c.base) out.push(t('getmod.warnUpdate', { version: c.base.version ?? '?' }));
+  const mb = c.size ? Math.ceil(c.size.bytes / 1048576) : 0;
+  if (mb > info.maxFileMB) {
+    out.push(t('getmod.warnTooBig', { size: `${c.size.estimated ? '~' : ''}${mb.toLocaleString(locale())}`, max: info.maxFileMB }));
+  }
+  return out;
 }
 
 async function pluginApi(method, url, body) {

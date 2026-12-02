@@ -383,6 +383,19 @@ async function logGetModPreflight(inst) {
       } else if (!installedManifest || mas?.present === 0 || signatureMatches === false) {
         inst.log(L(`GetMod: verifica i contenuti installati per ${label}`, `GetMod: check the installed content for ${label}`));
       }
+      if (component.downloadable === false) {
+        inst.log(L(`GetMod: ${label} non è segnato come scaricabile nella mod del server: ricrea la mod`,
+          `GetMod: ${label} is not marked for download in the server mod: rebuild the mod`));
+      }
+      if (base) {
+        inst.log(L(`GetMod: ${label} è un aggiornamento: i piloti devono avere già la base v${base.version ?? '?'}, rF2 non la scarica`,
+          `GetMod: ${label} is an update: drivers must already have the base v${base.version ?? '?'}, rF2 does not download it`));
+      }
+      const mb = component.size ? Math.ceil(component.size.bytes / 1048576) : 0;
+      if (mb > info.maxFileMB) {
+        inst.log(L(`GetMod: il pacchetto di ${label} (${mb} MB) supera il limite di ${info.maxFileMB} MB: va installato a mano`,
+          `GetMod: the package of ${label} (${mb} MB) exceeds the ${info.maxFileMB} MB limit: it must be installed by hand`));
+      }
     }
   } catch (e) {
     inst.log(L('GetMod: verifica preliminare dei contenuti non disponibile', 'GetMod: content preflight unavailable'));

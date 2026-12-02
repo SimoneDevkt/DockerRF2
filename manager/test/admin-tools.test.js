@@ -32,7 +32,8 @@ test('GetMod changes only the native key and detects a manifest without MAS file
   const dir = await setup(t);
   const file = path.join(dir, 'UserData/player/Multiplayer.JSON');
   const native = '{\r\n  "Multiplayer General Options":{\r\n    "HTTP Server Port":64297\r\n  },\r\n' +
-    '  "Multiplayer Server Options":{\r\n    "Enable Autodownloads":false,\r\n    "Enable Autodownloads#":"Native description"\r\n  }\r\n}\r\n';
+    '  "Multiplayer Server Options":{\r\n    "Enable Autodownloads":false,\r\n    "Enable Autodownloads#":"Native description",\r\n' +
+    '    "HTTP Server Max File Size":4000\r\n  }\r\n}\r\n';
   await fs.writeFile(file, native);
   const cfg = { installDir: dir, profile: 'player', httpPort: 64297, mod: 'LVF1INDY' };
   const [fixture, updateDir] = ['lvf1indy-signatures.mft', path.join(dir, 'Installed/Vehicles/ASR_OWC_2004_F2004/1.84_LVF1')];
@@ -49,8 +50,15 @@ test('GetMod changes only the native key and detects a manifest without MAS file
   assert.deepEqual(info.packages, ['unrelated.rfcmp']);
   const car = info.components.find(c => c.version === '1.84_LVF1');
   assert.equal(car.installedManifest, true);
-  assert.deepEqual(car.mas, { present: 0, total: 7 });
+  assert.deepEqual(car.mas, { present: 0, total: 7, bytes: 0 });
   assert.equal(car.base.version, null);
+  assert.equal(car.downloadable, true, 'MAS2 reference: flag 0x10 set');
+  assert.equal(car.size, null, 'no MAS files: size unknown');
+  assert.equal(info.maxFileMB, 1000, 'values above 1000 are capped as rF2 does');
+  const masNames = [...sections.at(-1).matchAll(/^MASFile=(\S+)/gm)].map(m => m[1]);
+  for (const [i, mas] of masNames.entries()) await fs.writeFile(path.join(updateDir, mas), Buffer.alloc(i + 1));
+  const sized = (await inspectGetMod(cfg, false)).components.find(c => c.version === '1.84_LVF1');
+  assert.deepEqual(sized.size, { bytes: masNames.reduce((sum, _, i) => sum + i + 1, 0), estimated: true });
   await writeGetMod(dir, 'player', true);
   assert.equal(await fs.readFile(file, 'utf8'), native.replace('false', 'true'));
   await fs.writeFile(file, native.replace('Enable Autodownloads', 'Auto Downloads'));

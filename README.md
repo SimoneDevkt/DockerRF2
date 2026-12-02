@@ -77,6 +77,9 @@ folders can be moved with `MANAGER_DATA_DIR` and `PACKAGES_DIR` in `.env`).
 GetMod lists the selected race event, its component manifests and
 the local packages. Its TCP probe checks the dedicated server port from inside the manager.
 External reachability and actual downloads still require a client test.
+The tab also warns about rFactor 2's own limits: an update component needs its base already
+installed on the driver's PC, packages above 1000 MB are never sent, and an older package with the
+same name in the driver's `Packages` folder is installed instead of the download.
 The toggle edits the dedicated profile's `Multiplayer Server Options / Enable Autodownloads` setting.
 When ModMgr installs a new signed manifest and its assets, the manager records the association
 with the package used. Replacing the package or installing it outside the manager leaves the
