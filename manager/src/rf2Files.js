@@ -104,6 +104,9 @@ const FIELD_MAP = {
   httpPort: ['mp', 'HTTP Server Port'],
   webuiPort: ['player', 'WebUI port'],
   mod: ['player', 'Game Description'], // mod loaded by +oneclick
+  // rF2 looks the mod up by name and version: with a stale version it does not find a rebuilt mod
+  // ("Mod '<name>' could not be found") and falls back to another installed mod
+  modVersion: ['player', 'Game Version'],
 };
 
 async function files(installDir, profile) {
@@ -272,6 +275,7 @@ export async function listPackages(installDir) {
   for (const f of await fs.readdir(dir)) {
     if (!/\.(rfcmp|rfmod)$/i.test(f)) continue;
     const st = await fs.stat(path.join(dir, f));
+    if (!st.isFile()) continue;
     out.push({ file: f, size: st.size, modified: st.mtime });
   }
   return out;

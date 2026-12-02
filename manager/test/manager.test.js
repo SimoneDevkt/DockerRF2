@@ -29,7 +29,7 @@ const MULTIPLAYER = {
   },
 };
 const PLAYER = {
-  'Game Options': { 'Game Description': 'Old Mod' },
+  'Game Options': { 'Game Description': 'Old Mod', 'Game Version': '1.0' },
   Miscellaneous: { 'WebUI port': 5397 },
 };
 const MFT = `[Mod]
@@ -76,7 +76,7 @@ test('validateInstallDir accepts a valid folder and rejects the rest', async () 
 
 test('writeServerSettings updates the right keys and creates a backup', async () => {
   await rf2.writeServerSettings(dir, 'player', {
-    serverName: 'Nuovo', joinPassword: 'pw', maxPlayers: 12, simPort: 54307, httpPort: 64307, webuiPort: 5398, mod: 'My Mod',
+    serverName: 'Nuovo', joinPassword: 'pw', maxPlayers: 12, simPort: 54307, httpPort: 64307, webuiPort: 5398, mod: 'My Mod', modVersion: '1.3',
   });
   const s = await rf2.readServerSettings(dir, 'player');
   assert.equal(s.serverName, 'Nuovo');
@@ -85,6 +85,7 @@ test('writeServerSettings updates the right keys and creates a backup', async ()
   assert.equal(s.simPort, 54307);
   assert.equal(s.webuiPort, 5398);
   assert.equal(s.mod, 'My Mod');
+  assert.equal(s.modVersion, '1.3');
   const mpFile = path.join(dir, 'UserData', 'player', 'Multiplayer.JSON');
   const bak = await fs.readFile(`${mpFile}.manager-bak`, 'utf8');
   assert.equal(JSON.parse(bak)['Multiplayer Server Options']['Default Game Name'], 'old');

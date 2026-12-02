@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exists } from './rf2Files.js';
 import { compareVersions, listComponents } from './modbuilder.js';
-import { installPackage } from './modmgr.js';
+import { installTrackedPackage } from './package-receipts.js';
 import { E, L, errEn } from './i18n.js';
 
 export const RF2_APP = '365960';
@@ -167,29 +167,33 @@ export const packageOrder = (a, b) => {
  * move: move instead of copying (files already on the same filesystem, e.g. a browser upload).
  * names: file name in Packages/ for each source (default: the same).
  */
-export async function importPackages(installDir, sources, { log = () => {}, install = installPackage, move = false, names = new Map() } = {}) {
+export async function importPackages(installDir, sources, { log = () => {}, install = installTrackedPackage, move = false,
+  names = new Map(), workshopId } = {}) {
   const list = [...sources].sort(packageOrder);
   if (!list.length) throw E('Nessun pacchetto .rfcmp/.rfmod da installare', 'No .rfcmp/.rfmod package to install');
   const packages = path.join(installDir, 'Packages');
   await fs.mkdir(packages, { recursive: true });
   const before = new Set((await listComponents(installDir)).map(componentKey));
   const files = [];
+  const copied = new Set();
   for (const src of list) {
     const f = names.get(src) ?? path.basename(src);
     const dest = path.join(packages, f);
     if (move) {
       log(L(`Sposto ${f} in Packages/`, `Moving ${f} to Packages/`));
       await fs.rename(src, dest);
+      copied.add(f);
     } else if (!((await exists(dest)) && (await fs.stat(dest)).size === (await fs.stat(src)).size)) {
       log(L(`Copia ${f} in Packages/`, `Copying ${f} to Packages/`));
       await fs.copyFile(src, `${dest}.part`);
       await fs.rename(`${dest}.part`, dest);
+      copied.add(f);
     }
     files.push(f);
   }
   for (const f of files) {
     log(L(`Installazione ${f} con ModMgr…`, `Installing ${f} with ModMgr…`));
-    const r = await install(installDir, f);
+    const r = await install(installDir, f, { workshopId: copied.has(f) ? workshopId : undefined });
     log(L(`ModMgr terminato (code=${r.code})`, `ModMgr finished (code=${r.code})`));
   }
   const after = await listComponents(installDir);
@@ -318,7 +322,7 @@ export class Workshop extends EventEmitter {
         });
         job.bytes = d.size; job.status = 'installing'; emit();
         if (!canInstall()) throw E('Il server è stato avviato durante il download: fermalo e riprova', 'The server was started during the download: stop it and try again');
-        const r = await this.importer(installDir, srcDir, { log });
+        const r = await this.importer(installDir, srcDir, { log, workshopId: id });
         await this.state.set(installDir, id, { title: d.title, updated: d.updated, files: r.files, components: r.components, importedAt: Date.now() });
         job.status = 'done'; job.components = r.components; job.added = r.added; emit();
         const list = r.components.map(c => `${c.name} v${c.version}`).join(', ');

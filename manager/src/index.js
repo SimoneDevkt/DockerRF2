@@ -15,6 +15,9 @@ import * as modbuilder from './modbuilder.js';
 import { Workshop, importPackages } from './workshop.js';
 import * as events from './events.js';
 import * as upload from './upload.js';
+import { inspectGetMod, writeGetMod } from './getmod.js';
+import { installTrackedPackage } from './package-receipts.js';
+import { listPlugins, installPlugin, configurePlugin, changePluginFile, initializePluginProfile } from './plugins.js';
 import { ServerUpdater } from './serverupdate.js';
 import { SystemSampler } from './sysstats.js';
 import { DiagnosticSampler, PERF_INTERVAL_MS } from './perfstats.js';
@@ -27,6 +30,7 @@ const HOST = process.env.HOST ?? '127.0.0.1';
 const PORT = Number(process.env.PORT ?? 8080);
 const USER = process.env.MANAGER_USER ?? 'admin';
 const PASSWORD = process.env.MANAGER_PASSWORD ?? '';
+const PLUGIN_WRITES = !!PASSWORD && process.env.RF2_PLUGIN_MANAGEMENT === '1';
 
 if (HOST !== '127.0.0.1' && HOST !== 'localhost' && !PASSWORD) {
   console.error('MANAGER_PASSWORD is required when HOST is not localhost.');
@@ -48,7 +52,8 @@ function broadcast(event, data) {
 }
 
 function attach(cfg) {
-  const inst = new Instance(cfg, { diagnostics: !!diagnostics });
+  const inst = new Instance(cfg, { diagnostics: !!diagnostics, beforeStart: checkStart,
+    prepareProfile: initializePluginProfile, preflight: logGetModPreflight });
   inst.on('status', s => broadcast('status', s));
   inst.on('live', live => broadcast('live', { id: cfg.id, ...live }));
   inst.on('log', entry => broadcast('log', { id: cfg.id, ...entry }));
@@ -161,7 +166,7 @@ function getInstance(id) {
 }
 
 function requireStopped(inst) {
-  if (inst.proc) throw new HttpError(409, 'Ferma il server prima di modificarlo', 'Stop the server before changing it');
+  if (inst.proc || inst.launching) throw new HttpError(409, 'Ferma il server prima di modificarlo', 'Stop the server before changing it');
 }
 
 async function rf2Call(fn) {
@@ -258,6 +263,8 @@ route('PUT', '/api/instances/:id', async ({ id, body }) => {
   const inst = getInstance(id);
   requireStopped(inst);
   if (body.installDir) await rf2.validateInstallDir(body.installDir).catch(fail(400));
+  requireStopped(inst);
+  if (installing.has(inst.config.installDir) || installing.has(body.installDir)) throw busyInstallation();
   inst.config = await store.update(id, body).catch(fail(400));
   return inst.snapshot();
 });
@@ -265,6 +272,7 @@ route('PUT', '/api/instances/:id', async ({ id, body }) => {
 route('DELETE', '/api/instances/:id', async ({ id }) => {
   const inst = getInstance(id);
   requireStopped(inst);
+  if (installing.has(inst.config.installDir)) throw busyInstallation();
   await store.remove(id);
   instances.delete(id);
   return { ok: true };
@@ -272,23 +280,23 @@ route('DELETE', '/api/instances/:id', async ({ id }) => {
 
 // Operations running on the installation files: installs, Workshop, server update
 const filesBusy = dir => installing.has(dir) || workshop.busy(dir) || updater.busy(dir);
+const busyInstallation = () => Object.assign(new HttpError(409, 'Installazione o aggiornamento in corso: attendi che finisca',
+  'Installation or update in progress: wait for it to finish'), { retryLater: true });
+
+function checkStart(inst) {
+  if (filesBusy(inst.config.installDir)) throw busyInstallation();
+  checkPeers(inst);
+}
 
 route('POST', '/api/instances/:id/start', async ({ id }) => {
   const inst = getInstance(id);
-  if (filesBusy(inst.config.installDir)) {
-    throw new HttpError(409, 'Installazione o aggiornamento in corso: attendi che finisca', 'Installation or update in progress: wait for it to finish');
-  }
-  checkPeers(inst);
   await inst.start().catch(fail(400));
   return { ok: true };
 });
 route('POST', '/api/instances/:id/stop', async ({ id }) => { await getInstance(id).stop(); return { ok: true }; });
 route('POST', '/api/instances/:id/restart', async ({ id }) => {
   const inst = getInstance(id);
-  if (filesBusy(inst.config.installDir)) {
-    throw new HttpError(409, 'Installazione o aggiornamento in corso: attendi che finisca', 'Installation or update in progress: wait for it to finish');
-  }
-  checkPeers(inst);
+  checkStart(inst);
   await inst.restart().catch(fail(400));
   return { ok: true };
 });
@@ -348,12 +356,104 @@ async function withInstallLock(inst, fn) {
   try { return await fn(dir); } finally { installing.delete(dir); }
 }
 
+route('GET', '/api/instances/:id/getmod', ({ id }) => {
+  const inst = getInstance(id);
+  return inspectGetMod(inst.config, inst.status === 'running').catch(fail(400));
+});
+
+route('PATCH', '/api/instances/:id/getmod', ({ id, body }) => {
+  const inst = getInstance(id);
+  if (inst.launching) throw new HttpError(409, 'Il server è in avvio', 'Server is starting');
+  return withInstallLock(inst, async dir => {
+    await writeGetMod(dir, inst.config.profile, body?.enabled).catch(fail(400));
+    return { ok: true };
+  });
+});
+
+async function logGetModPreflight(inst) {
+  if (!inst.config.mod) return;
+  try {
+    const info = await inspectGetMod(inst.config, false);
+    if (info.enabled === false) inst.log(L('GetMod: download automatici disabilitati nel profilo', 'GetMod: automatic downloads are disabled in the profile'));
+    for (const component of info.components) {
+      const { name, version, base, installedManifest, mas, signatureMatches } = component;
+      const label = `${name} v${version}`;
+      if (base && (!base.version || base.mas?.present === 0)) {
+        inst.log(L(`GetMod: base mancante o priva di MAS per ${label}`, `GetMod: missing base or base MAS files for ${label}`));
+      } else if (!installedManifest || mas?.present === 0 || signatureMatches === false) {
+        inst.log(L(`GetMod: verifica i contenuti installati per ${label}`, `GetMod: check the installed content for ${label}`));
+      }
+    }
+  } catch (e) {
+    inst.log(L('GetMod: verifica preliminare dei contenuti non disponibile', 'GetMod: content preflight unavailable'));
+  }
+}
+
+// DLL files affect every instance sharing the installation, including aliases of the same path.
+async function withPluginWrite(inst, req, shared, fn) {
+  if (!PLUGIN_WRITES || req.headers['x-rf2-plugin-action'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') {
+    throw new HttpError(403, 'Modifiche ai plugin non autorizzate', 'Plugin changes are not authorized');
+  }
+  const config = inst.config;
+  const root = await fs.realpath(config.installDir);
+  const key = dir => process.platform === 'win32' ? dir.toLowerCase() : dir;
+  const candidates = [...instances.values()].map(peer => ({ peer, config: peer.config }));
+  const dirsByPeer = await Promise.all(candidates.map(p => fs.realpath(p.config.installDir).catch(() => null)));
+  if (config !== inst.config || candidates.length !== instances.size || candidates.some(p => instances.get(p.config.id) !== p.peer || p.config !== p.peer.config)) {
+    throw new HttpError(409, 'Configurazione istanze cambiata: riprova', 'Instance configuration changed: try again');
+  }
+  const peers = candidates.filter((p, i) => dirsByPeer[i] && key(dirsByPeer[i]) === key(root)).map(p => p.peer);
+  const dirs = [...new Set([config.installDir, ...peers.map(p => p.config.installDir)])];
+  const affected = shared ? peers : peers.filter(p => p.config.profile.toLowerCase() === config.profile.toLowerCase());
+  if (affected.some(p => p.proc || p.launching) || dirs.some(filesBusy)) {
+    throw new HttpError(409, 'Ferma le istanze interessate e attendi le operazioni in corso',
+      'Stop the affected instances and wait for active operations');
+  }
+  for (const dir of dirs) installing.add(dir);
+  try { await fn(peers, config); return { ok: true }; }
+  finally { for (const dir of dirs) installing.delete(dir); }
+}
+
+route('GET', '/api/instances/:id/plugins', async ({ id }) => {
+  const { installDir, profile } = getInstance(id).config;
+  return { profile, writable: PLUGIN_WRITES, plugins: await listPlugins(installDir, profile, PLUGIN_WRITES).catch(fail(400)) };
+});
+
+route('POST', '/api/instances/:id/plugins/upload', async ({ id, req, query }) => {
+  const inst = getInstance(id);
+  return withPluginWrite(inst, req, true, async (peers, { installDir, profile }) => {
+    const timer = setTimeout(() => req.destroy(), 120_000).unref();
+    try { await installPlugin(installDir, profile, peers.map(p => p.config.profile),
+      query.get('name'), req, Number(req.headers['content-length']), query.get('replace') === '1').catch(fail(400)); }
+    finally { clearTimeout(timer); }
+  });
+}, { raw: true });
+
+function decodePluginName(file) {
+  try { return decodeURIComponent(file); }
+  catch { throw new HttpError(400, 'Nome DLL non valido', 'Invalid DLL filename'); }
+}
+
+route('PATCH', '/api/instances/:id/plugins/:file', ({ id, req, file, body }) => {
+  const inst = getInstance(id);
+  return withPluginWrite(inst, req, false, (_, { installDir, profile }) => configurePlugin(installDir,
+    profile, decodePluginName(file), body).catch(fail(400)));
+});
+
+for (const [method, suffix, restore] of [['DELETE', '', false], ['POST', '/restore', true]]) {
+  route(method, `/api/instances/:id/plugins/:file${suffix}`, ({ id, req, file }) => {
+    const inst = getInstance(id);
+    return withPluginWrite(inst, req, true, (_, { installDir, profile }) => changePluginFile(installDir,
+      profile, decodePluginName(file), restore).catch(fail(400)));
+  });
+}
+
 route('POST', '/api/instances/:id/packages/install', async ({ id, body }) => {
   const inst = getInstance(id);
   if (typeof body.file !== 'string') throw new HttpError(400, 'file mancante', 'missing file');
   return withInstallLock(inst, async dir => {
     inst.log(L(`Installazione pacchetto ${body.file}`, `Installing package ${body.file}`));
-    const r = await modmgr.installPackage(dir, body.file).catch(fail(400));
+    const r = await installTrackedPackage(dir, body.file).catch(fail(400));
     const mods = r.newMods.join(', ');
     inst.log(L(`ModMgr terminato (code=${r.code})${mods ? `, nuove mod: ${mods}` : ''}`, `ModMgr finished (code=${r.code})${mods ? `, new mods: ${mods}` : ''}`));
     return r;
@@ -362,7 +462,7 @@ route('POST', '/api/instances/:id/packages/install', async ({ id, body }) => {
 
 route('POST', '/api/instances/:id/packages/install-all', async ({ id }) => {
   const inst = getInstance(id);
-  return withInstallLock(inst, dir => modmgr.installAll(dir, file => inst.log(L(`Installazione ${file}…`, `Installing ${file}…`))));
+  return withInstallLock(inst, dir => modmgr.installAll(dir, file => inst.log(L(`Installazione ${file}…`, `Installing ${file}…`)), installTrackedPackage));
 });
 
 // ---------- File uploads from the browser ----------
@@ -526,6 +626,30 @@ route('GET', '/api/instances/:id/mods', async ({ id }) => {
   return mods.map(m => ({ ...m, usedBy: inUse(m, mods) }));
 });
 
+// With several installed versions of one mod name the dedicated server does not load the newest
+// (seen on build 1134: testlvf1 1.0, 1.1 and 1.2 installed, it loaded 1.0), and Packages/<name>.rfmod
+// only holds the newest one, so clients could not download the mod they are asked for. After a
+// rebuild the older versions built by the manager (ID=RF2MGR) are removed, unless a running server
+// on the same installation uses that mod name.
+async function removeOlderServerMods(inst, mod) {
+  const dir = inst.config.installDir;
+  const same = m => m.name.toLowerCase() === mod.name.toLowerCase() && m.version !== mod.version;
+  const older = (await rf2.listMods(dir)).filter(same);
+  if (!older.length) return;
+  const running = sharing(dir).find(i => i !== inst && (i.proc || i.launching) && i.config.mod?.toLowerCase() === mod.name.toLowerCase());
+  if (running) {
+    inst.log(L(`Versioni precedenti di "${mod.name}" lasciate installate: le usa "${running.config.name}"`,
+      `Older versions of "${mod.name}" left installed: "${running.config.name}" uses them`));
+    return;
+  }
+  for (const m of older) {
+    const text = await fs.readFile(path.join(dir, 'Manifests', m.file), 'latin1').catch(() => '');
+    if (!/^ID=RF2MGR\s*$/m.test(text)) continue;
+    await removeMod(dir, m.file);
+    inst.log(L(`Rimossa la versione precedente ${m.name} v${m.version}`, `Removed the older version ${m.name} v${m.version}`));
+  }
+}
+
 // Builds the server mod with the chosen tracks and cars, installs it, sets it as the instance's mod
 // and writes the event tracks in Dedicated<mod>.ini. Call it with the lock held.
 async function createServerMod(inst, spec) {
@@ -535,10 +659,11 @@ async function createServerMod(inst, spec) {
   const mod = await modbuilder.buildServerMod(dir, { ...spec, version }).catch(fail(400));
   inst.log(L(`Creato ${path.basename(mod.file)}: ${mod.layouts.length} layout, ${mod.teams.length} livree`,
     `Created ${path.basename(mod.file)}: ${mod.layouts.length} layouts, ${mod.teams.length} liveries`));
-  const r = await modmgr.installPackage(dir, path.basename(mod.file)).catch(fail(500));
+  const r = await installTrackedPackage(dir, path.basename(mod.file)).catch(fail(500));
   if (!(await rf2.listMods(dir)).some(m => m.name === mod.name && m.version === mod.version)) {
     throw new HttpError(500, `ModMgr non ha installato la mod (code=${r.code}) ${r.output ?? ''}`.trim(), `ModMgr did not install the mod (code=${r.code}) ${r.output ?? ''}`.trim());
   }
+  await removeOlderServerMods(inst, mod);
   const ini = await rf2.writeDedicatedTracks(dir, inst.config.profile, mod.name, mod.trackIds);
   // vehicle filter of the previous mod: without updating it the new cars would be excluded
   if (await rf2.profileExists(dir, inst.config.profile)) {
@@ -616,7 +741,6 @@ route('POST', '/api/instances/:id/events/:eid/apply', async ({ id, eid, body }) 
     return { ok: true, rebuilt, missing, mod: inst.config.mod };
   });
   if (body?.start) {
-    checkPeers(inst);
     await inst.start().catch(fail(400));
   }
   return result;

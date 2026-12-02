@@ -7,13 +7,27 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { exists, listMods } from './rf2Files.js';
-import { listComponents } from './modbuilder.js';
+import { listComponents, parseManifest } from './modbuilder.js';
 import { E } from './i18n.js';
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 // Installed mods using the component (same name and version)
 export const modsUsing = (mods, c) => mods.filter(m => m.components.some(x => same(x.name, c.name) && x.version === c.version));
+
+const field = (section, key) => section.entries.find(([k]) => k === key)?.[1];
+
+async function modsUsingBase(installDir, mods, component) {
+  const signature = field(component.section, 'Signature')?.toLowerCase();
+  if (!signature) return [];
+  const matches = [];
+  for (const mod of mods.filter(m => m.components.some(c => c.type === component.kind && same(c.name, component.name)))) {
+    const text = await fs.readFile(path.join(installDir, 'Manifests', mod.file), 'latin1');
+    if (parseManifest(text).some(s => s.type === 'Component' && same(field(s, 'Name'), component.name) &&
+        field(s, 'Type') === field(component.section, 'Type') && field(s, 'BaseSignature')?.toLowerCase() === signature)) matches.push(mod);
+  }
+  return matches;
+}
 
 // A component's package in Packages/: <name>_v<version>.rfcmp (the name used by Studio 397 and the Workshop)
 async function componentPackage(installDir, c) {
@@ -29,7 +43,8 @@ async function componentPackage(installDir, c) {
 export async function removeComponent(installDir, { kind, name, version }, { alsoPackage = false } = {}) {
   const c = (await listComponents(installDir)).find(x => x.kind === kind && x.name === name && x.version === version);
   if (!c) throw E(`Componente non trovato: ${name} v${version}`, `Component not found: ${name} v${version}`, { status: 404 });
-  const users = modsUsing(await listMods(installDir), c);
+  const mods = await listMods(installDir);
+  const users = [...new Set([...modsUsing(mods, c), ...await modsUsingBase(installDir, mods, c)])];
   if (users.length) {
     const list = users.map(m => `${m.name} v${m.version}`).join(', ');
     throw E(`${name} v${version} è usato dalle mod: ${list}. Rimuovi prima quelle mod.`,

@@ -34,7 +34,7 @@ const HTTP_DUMP = /^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) \S+ HTTP\/1\.\
 export const isOutputNoise = line => !line.trim() || JVM_NOISE.test(line) || HTTP_DUMP.test(line.trim());
 
 export class Instance extends EventEmitter {
-  constructor(config, { diagnostics = false } = {}) {
+  constructor(config, { diagnostics = false, beforeStart, prepareProfile, preflight } = {}) {
     super();
     this.config = config;
     this.status = 'stopped'; // stopped | starting | running | stopping | crashed
@@ -49,6 +49,9 @@ export class Instance extends EventEmitter {
     this.wantRunning = false;
     this.pollWork = Promise.resolve();
     this.pollMetrics = diagnostics ? new PollMetrics() : null;
+    this.beforeStart = beforeStart;
+    this.prepareProfile = prepareProfile;
+    this.preflight = preflight;
     // Profile to copy if the instance's one does not exist yet (index.js: another server on the
     // same installation). Returns the profile name or null.
     this.profileTemplate = async () => null;
@@ -132,6 +135,7 @@ export class Instance extends EventEmitter {
   // (new installation) rF2 creates it. Returns 'exists' | 'copied' | 'created'.
   async ensureProfile() {
     const c = this.config;
+    await this.prepareProfile?.(c.installDir, c.profile);
     if (await profileExists(c.installDir, c.profile)) return 'exists';
     const tpl = await this.profileTemplate();
     if (tpl) {
@@ -170,6 +174,7 @@ export class Instance extends EventEmitter {
 
   async start() {
     if (this.proc || this.launching) throw E('Istanza già in esecuzione', 'Instance already running');
+    this.beforeStart?.(this);
     this.launching = true;
     try {
       await this.launch();
@@ -195,12 +200,14 @@ export class Instance extends EventEmitter {
     headlessEvents(c);
     await this.ensureProfile();
     {
-      const { missing } = await writeServerSettings(c.installDir, c.profile, c);
+      const modVersion = c.serverMod?.name === c.mod ? c.serverMod.version : undefined;
+      const { missing } = await writeServerSettings(c.installDir, c.profile, { ...c, modVersion });
       // no AI on the server, at every start: even if someone changed the profile by hand
       const noAi = await patchProfileKeys(c.installDir, c.profile, { mp: NO_AI_KEYS });
       missing.push(...noAi.missing);
       if (missing.length) this.log(L(`Attenzione: chiavi non trovate nei file di profilo: ${missing.join(', ')}`, `Warning: keys not found in the profile files: ${missing.join(', ')}`));
     }
+    await this.preflight?.(this);
 
     // Verified in Docker: after a shutdown Wine keeps the ports busy for a while; if rF2 starts
     // again right away, Jetty cannot bind ("no connectors available") and the WebUI does not start.
@@ -334,7 +341,14 @@ export class Instance extends EventEmitter {
       this.setStatus('crashed');
       if (this.config.autoRestart) {
         this.log(L(`Riavvio automatico tra ${RESTART_BACKOFF_MS / 1000}s`, `Automatic restart in ${RESTART_BACKOFF_MS / 1000}s`));
-        this.restartTimer = setTimeout(() => this.start().catch(e => this.log(L(`Riavvio fallito: ${e.message}`, `Restart failed: ${errEn(e)}`))), RESTART_BACKOFF_MS);
+        // an installation or update on the same files (e.retryLater) only delays the restart
+        const restart = () => this.start().catch(e => {
+          if (e.retryLater && this.wantRunning && !this.proc) {
+            this.log(L(`Riavvio rimandato: ${e.message}`, `Restart postponed: ${errEn(e)}`));
+            this.restartTimer = setTimeout(restart, RESTART_BACKOFF_MS);
+          } else this.log(L(`Riavvio fallito: ${e.message}`, `Restart failed: ${errEn(e)}`));
+        });
+        this.restartTimer = setTimeout(restart, RESTART_BACKOFF_MS);
       }
     } else {
       this.setStatus('stopped');

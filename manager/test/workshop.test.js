@@ -50,6 +50,9 @@ test('versions: numeric comparison and next mod version', () => {
   assert.equal(compareVersions('1.10', '1.9'), 1);
   assert.equal(compareVersions('3.60', '3.61'), -1);
   assert.equal(compareVersions('1.0', '1'), 0);
+  assert.equal(compareVersions('1.84_LVF1', '1.6'), 1, 'suffixed update after its base');
+  assert.equal(compareVersions('1.84_LVF1', '1.7'), 1);
+  assert.equal(compareVersions('1.84', '1.84_LVF1'), -1);
   const mods = [{ name: 'Serata', version: '1.0' }, { name: 'Serata', version: '1.1' }, { name: 'Altra', version: '2.0' }];
   assert.equal(nextModVersion(mods, 'Serata', '1.0'), '1.2', 'version already used: the next one');
   assert.equal(nextModVersion(mods, 'Serata', '3.0'), '3.0', 'versione libera: quella chiesta');

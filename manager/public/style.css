@@ -90,6 +90,11 @@ input:focus, select:focus { outline: 1px solid var(--accent); border-color: var(
 .hint.bad { color: var(--bad); } .hint.good { color: var(--ok); }
 
 #adv-filter { width: 100%; margin: 8px 0 12px; }
+#getmod-panel, #plugins-panel { overflow-wrap: anywhere; }
+#plugins-panel .form-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#plugins-panel input[type=file], #plugins-panel textarea { max-width: 100%; }
+#plugins-panel textarea { display: block; width: 100%; }
+#plugins-panel details { padding: 8px 0; border-top: 1px solid var(--line); }
 .adv-section h4 { margin: 14px 0 6px; font-size: 13px; }
 .adv-row { display: grid; grid-template-columns: 260px 180px 1fr; gap: 10px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .adv-row .desc { font-size: 12px; color: var(--muted); }

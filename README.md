@@ -16,6 +16,7 @@ from a web manager ([`manager/`](manager)) available in English and Italian.
 - Live: session, standings, chat (including the drivers' messages), next session, restarts, kick, ban,
   server CPU and RAM.
 - Results, every `Multiplayer.JSON` option, server updates through steamcmd.
+- GetMod (automatic downloads) diagnostics and native rFactor 2 plugins (DLLs), see below.
 - Several servers in one container.
 - ~515 MB of RAM per server instead of ~800 MB, thanks to the track meshes not being loaded.
 
@@ -70,6 +71,22 @@ Do not expose 5397 (rF2 WebUI, no authentication) or the manager without a stron
 Data: the server installation (installed content, profiles, results) lives in the Docker volume
 `rf2-server`; the manager settings in `./manager-data`; `./Packages` holds the content packages (both
 folders can be moved with `MANAGER_DATA_DIR` and `PACKAGES_DIR` in `.env`).
+
+## GetMod and custom plugins
+
+GetMod lists the selected race event, its component manifests and
+the local packages. Its TCP probe checks the dedicated server port from inside the manager.
+External reachability and actual downloads still require a client test.
+The toggle edits the dedicated profile's `Multiplayer Server Options / Enable Autodownloads` setting.
+When ModMgr installs a new signed manifest and its assets, the manager records the association
+with the package used. Replacing the package or installing it outside the manager leaves the
+match unverified. A recorded Workshop source describes where the package was obtained.
+
+The Plugin tab is read-only by default. To enable changes for a private, authenticated manager,
+set `RF2_PLUGIN_MANAGEMENT=1` in `.env` and recreate the container (`docker compose up -d`). Only install DLLs you
+trust. They run with the dedicated server's permissions. Stop the affected instances before making
+changes and restart explicitly afterwards. DLLs are shared by instances using the same installation.
+Settings belong to each profile. New DLLs start disabled in the existing profiles managed by the UI.
 
 ## Documentation
 

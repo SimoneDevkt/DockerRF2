@@ -19,6 +19,7 @@ Static analysis results are marked as such; addresses are RVAs of build 1134 unl
 - [Several servers on one installation](#several-servers-on-one-installation)
 - [A new installation](#a-new-installation)
 - [Server mods (`.rfmod`) without MAS2](#server-mods-rfmod-without-mas2)
+- [Automatic downloads (GetMod)](#automatic-downloads-getmod)
 - [Steam Workshop content](#steam-workshop-content)
 - [Server updates](#server-updates)
 - [Memory](#memory)
@@ -111,6 +112,10 @@ The rf2hook DLL exposes the dispatcher and the server chat through a local contr
   for any other profile rF2 uses `UserData/<p>/<p>.JSON`, and if it is missing creates one with default
   values (WebUI on 5397).
 - rF2 creates the profile files only if the profile folder already exists.
+- The mod to load is `Game Description` (mod name) **and** `Game Version` in the player file. When
+  no installed mod matches both, the server logs nothing at trace level 2 and falls back to another mod
+  (with `Game Exit When Missing` true it exits with `Mod '<name>' (configured in player.json) could
+  not be found`). The manager writes both at every start.
 - rF2 rejects reformatted JSON files ("[JSON] failed to read file, not valid json"): keep CRLF line
   endings, `"key":value` without spaces and escaped `\/`. The manager rewrites only the text of the
   changed values.
@@ -121,6 +126,15 @@ The rf2hook DLL exposes the dispatcher and the server chat through a local contr
   `practice length`, `qualifying length`, `qualifying laps`, `warmup length`…
 - Event tracks: `[TRACKS]` section of `UserData/<p>/Dedicated<mod>.ini`, one per line (the `.gdb` name
   in upper case).
+
+- Native plugins (verified on build 1134 under Wine, without a window): the server loads every DLL
+  in `Bin64/Plugins`, calls its exports, then unloads the ones disabled in
+  `UserData/<p>/CustomPluginVariables.JSON` (`" Enabled":0`, key with a leading space). The trace
+  shows it: `PluginManage: Successfully loaded plugin "X.dll"` and `Unloading plugin "X.dll" because
+  it is disabled according to custom plugin settings`. The server writes an entry for each DLL it
+  finds and rewrites the file on shutdown, keeping the values set while it was stopped; entries of
+  removed DLLs stay. The stock `StockCarRules.dll`, once enabled, stays loaded and writes
+  `UserData/Log/StockCarRulesPluginLog0.txt`.
 
 ## Running without a window (`+ui=NONE`)
 
@@ -454,11 +468,15 @@ dedicated server and joined by clients.
   `66310544207d3f452d37085a293f0855`. `ModMgr -m` creates MAS files in this format.
 - **Hash algorithm**: standard SHA-256 (the constants are XOR-obfuscated with `0xbd3144d8` in MAS2).
 - **Component signature** (`[Component] Signature=`): `sha256(Name + Version + hash1 + hash2 + …)`,
-  with the hashes of its `.mas` files sorted by file name **case-sensitively** (byte order) and
-  concatenated. (The stock CorvetteC6_PC is the case where a case-insensitive order gives a different
-  result: `C6RGT2_sounds.mas` comes before `C6_PC.mas`.)
+  with the hashes of its `.mas` files sorted by file name and concatenated. The sort is
+  case-insensitive with the letters folded to **upper case** (Windows' ordinal ignore-case
+  comparison), so `_` comes after the letters. This one rule matches every signed manifest checked:
+  the stock CorvetteC6_PC (`C6RGT2_sounds.mas` before `C6_PC.mas`, where lower-case folding would
+  fail) and the ASR F2004 Workshop 1.7 and LVF1 update 1.84_LVF1 (`2K_Cars.mas` before
+  `2K_CMAPS.mas`, where byte order would fail).
 - **Mod signature** (`[Mod] Signature=`): `sha256(ModName + ModVersion + hashRFM + Σ(Name + Version +
-  sorted MAS hashes) for each component)`, components in manifest order (alphabetical by name).
+  sorted MAS hashes) for each component)`, components sorted by name with the same rule, even when
+  the manifest lists the track first (as in the LVF1INDY reference).
 - **Contents**:
   - `<Mod>_<ver>.mas` (`<ver>` without dots, e.g. `_10` for 1.0) contains `<Mod>_<ver>.rfm`,
     `<Mod>icon.dds` and `<Mod>smicon.dds`;
@@ -472,10 +490,34 @@ dedicated server and joined by clients.
   - the `.rfmod` is a MAS containing the `.mft` and the `.mas`. MAS2 encrypts it, but a plain MAS
     created with `ModMgr -m` works.
 - ModMgr does not verify signatures at install time; they matter when clients join.
+- For an update with `BaseSignature`, the builder requires an installed version of the same
+  component with that signature. ModMgr can create a manifest for a referenced component when
+  installing a server mod even if that component's MAS files are absent.
+- Set `NODE_DEBUG=rf2-modbuilder` in the manager process to log the selected manifest, available
+  versions and signature details when validation fails. These details stay in the manager's stderr.
 - `ModMgr -l<mas> <file.txt>` lists the files of a MAS, `ModMgr -x<mas> <files…> -o<dir>` extracts
   them; both work without a window.
 
 Implementation: [`manager/src/modbuilder.js`](../manager/src/modbuilder.js).
+
+## Automatic downloads (GetMod)
+
+Observed on build 1134 (network capture and the dedicated executable, which also contains the
+client code):
+
+- `Multiplayer Server Options / Enable Autodownloads` must be true. `HTTP Server Max File Size`
+  (MB) caps every file the server sends; values above 1000 are rewritten to 1000 at start.
+- A joining client asks the server's HTTP port for `GET /SessionInfo` (mod name, version and
+  signature), then `GET /Mods/<mod>.rfmod`, served from `Packages/`.
+- After installing the `.rfmod`, the client requests a missing component as
+  `GET /Packages/<component signature>` only if the component's `Flags` in the mod manifest have
+  bit `0x10`; bit `0x8000` (set on update components) makes it check the base by `BaseSignature`.
+  MAS2 sets `0x10`; the manager's mods set it too (`DOWNLOADABLE_FLAG` in `modbuilder.js`).
+- The server answers `/Packages/<signature>` with the package in `Packages/` whose manifest matches
+  the installed component (it reads every package at start, the file name does not matter). Without
+  a package, a component `URL` other than `www.YourModSite.com` gets a redirect to `URL?sig=...`.
+- The server loads the mod named by `Game Description` and `Game Version` in the player file
+  (see [Profiles and configuration files](#profiles-and-configuration-files)).
 
 ## Steam Workshop content
 

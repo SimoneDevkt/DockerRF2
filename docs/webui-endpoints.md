@@ -279,3 +279,21 @@ no prefix (`/navigation/...`). Format: method, path, parameters, return type, `[
 - **GET** `/tuningMgr` (query:vehFileName) -> `net.rfactor2.game.Tuning` _[getTuning]_
 - **PUT** `/tuningMgr/upgrade/{upgradeType}/{name}` (path:upgradeType, path:name) -> `void` _[setUpgrade]_
 - **PUT** `/tuningMgr/upgradeClass/{name}` (path:name) -> `void` _[setUpgradeClass]_
+## DockerRF2 Manager
+
+- `GET /api/instances/:id/getmod` returns the profile HTTP port, a bounded loopback TCP check,
+  the selected server mod, component and base manifests, and package filenames. Each entry can
+  include a matching package observed during a ModMgr installation. External availability
+  remains unverified until tested with a client.
+- `PATCH /api/instances/:id/getmod` accepts `{ "enabled": true }` for a stopped instance with
+  an existing boolean `Multiplayer Server Options / Enable Autodownloads` field.
+- `GET /api/instances/:id/plugins` returns the shared DLL inventory and selected profile state.
+- `POST /api/instances/:id/plugins/upload?name=example.dll&replace=0` accepts one raw DLL up to 32 MiB.
+  Use `replace=1` to replace a DLL previously installed by the manager.
+- `PATCH /api/instances/:id/plugins/:file` accepts `enabled` or a `settings` object for the selected plugin.
+  Use `{ "restore": true }` to restore only that plugin's previous profile settings.
+- `DELETE /api/instances/:id/plugins/:file` removes a managed DLL and preserves profile settings.
+- `POST /api/instances/:id/plugins/:file/restore` restores the previous DLL from backup.
+
+Plugin writes require manager authentication, `RF2_PLUGIN_MANAGEMENT=1`, and the request header
+`X-RF2-Plugin-Action: 1`. Stop the relevant instances before making changes.

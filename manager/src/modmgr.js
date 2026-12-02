@@ -69,14 +69,14 @@ export async function installPackage(installDir, file) {
 }
 
 // Installs every package: components (.rfcmp) first, then the mods (.rfmod) referencing them.
-export async function installAll(installDir, onProgress = () => {}) {
+export async function installAll(installDir, onProgress = () => {}, install = installPackage) {
   const packages = (await listPackages(installDir))
     .sort((a, b) => Number(a.file.toLowerCase().endsWith('.rfmod')) - Number(b.file.toLowerCase().endsWith('.rfmod')));
   const results = [];
   for (const p of packages) {
     onProgress(`Installazione ${p.file}…`);
     try {
-      results.push({ file: p.file, ...(await installPackage(installDir, p.file)) });
+      results.push({ file: p.file, ...(await install(installDir, p.file)) });
     } catch (e) {
       results.push({ file: p.file, error: e.message });
     }

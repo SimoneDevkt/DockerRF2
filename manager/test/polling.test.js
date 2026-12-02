@@ -204,3 +204,19 @@ test('REST polling can abort a streaming response and still enforces its own tim
   const timed = new Rf2Api('127.0.0.1', port, { timeoutMs: 50 });
   await assert.rejects(timed.standings({ signal: new AbortController().signal }), { name: 'TimeoutError' });
 });
+
+test('automatic restart waits while the installation is busy and stops on other errors', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const busy = () => Object.assign(new Error('busy'), { retryLater: true });
+  const outcomes = [busy, busy, () => new Error('peer running')];
+  let attempts = 0;
+  const instance = new Instance({ autoRestart: true }, { beforeStart: () => { attempts++; throw outcomes.shift()(); } });
+  instance.stopPolling = async () => {};
+  instance.readHookLog = async () => {};
+  instance.wantRunning = true;
+  instance.onExit(1, null);
+  for (let i = 0; i < 5; i++) await advance(t, 10000);
+  assert.equal(attempts, 3);
+  assert.ok(instance.logs.some(e => /postponed/.test(e.lineEn ?? e.line)));
+  assert.ok(instance.logs.some(e => /Restart failed: peer running/.test(e.lineEn ?? e.line)));
+});

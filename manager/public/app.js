@@ -274,6 +274,8 @@ const loadTab = run(async () => {
   }
   if (state.tab === 'events') await loadEvents();
   if (state.tab === 'content') await loadContent();
+  if (state.tab === 'getmod') await loadGetMod(inst);
+  if (state.tab === 'plugins') await loadPlugins(inst);
   if (state.tab === 'advanced') await loadAdvanced();
   if (state.tab === 'results') await loadResults();
   if (state.tab === 'logs') {
@@ -530,7 +532,9 @@ async function loadContent() {
     btn.textContent = t('content.installing');
     try {
       const r = await api('POST', `/api/instances/${inst.id}/packages/install`, { file });
-      toast(r.newMods.length ? t('content.installedMods', { list: r.newMods.join(', ') }) : t('content.modmgrDone', { file, code: r.code }));
+      const observed = r.installation === 'observed';
+      const key = r.code !== 0 ? 'content.installFailedCode' : observed ? 'content.installObserved' : 'content.installUnverified';
+      toast(t(key, { file, code: r.code }), r.code !== 0);
     } finally {
       await loadContent();
     }
@@ -551,8 +555,12 @@ async function loadContent() {
     all.textContent = t('content.installingAll');
     try {
       const res = await api('POST', `/api/instances/${inst.id}/packages/install-all`);
-      const errors = res.filter(r => r.error);
-      toast(errors.length ? t('content.errors', { list: errors.map(e => `${e.file}: ${e.error}`).join('; ') }) : t('content.processed', { n: res.length }), errors.length > 0);
+      const errors = res.filter(r => r.error || r.code !== 0);
+      const unconfirmed = res.filter(r => r.installation === 'unverified').length;
+      const message = errors.length ? t('content.errors', { list: errors.map(e => e.error ? `${e.file}: ${e.error}` :
+        t('content.installFailedCode', { file: e.file, code: e.code })).join('; ') }) :
+        t('content.installSummary', { count: res.length, unconfirmed });
+      toast(message, errors.length > 0);
     } finally {
       all.textContent = t('content.installAll');
       await loadContent();
@@ -726,6 +734,111 @@ async function loadServerModForm(inst, running) {
 
 function logLine(e) {
   return h('div', { class: e.stream }, `${time(e.t)}  ${loc(e, 'line')}`);
+}
+
+async function loadGetMod(inst) {
+  const panel = $('#getmod-panel');
+  panel.textContent = t('tools.loading');
+  const url = `/api/instances/${inst.id}/getmod`;
+  const info = await api('GET', url).catch(error => ({ error }));
+  if (current()?.id !== inst.id || state.tab !== 'getmod') return;
+  if (info.error) { panel.textContent = info.error.message; return; }
+  const tcp = { reachable: t('getmod.reachable'), unreachable: t('getmod.unreachable'),
+    timeout: t('getmod.timeout'), unverified: t('tools.unverified') };
+  panel.replaceChildren(h('h3', {}, 'GetMod'), h('p', {}, t('getmod.port', { actual: info.port ?? '—', configured: info.configuredPort })),
+    h('p', {}, t('getmod.tcp', { state: tcp[info.localTcp] })),
+    h('p', { class: 'muted' }, t('getmod.external')),
+    h('button', { type: 'button', class: 'btn', onclick: run(() => loadGetMod(inst)) }, t('getmod.refresh')));
+  if (info.enabled === null) panel.append(h('p', {}, t('getmod.unsupported')));
+  else panel.append(h('p', {}, h('label', {}, h('input', { type: 'checkbox', checked: info.enabled,
+    disabled: isRunning(inst), onchange: run(async ev => {
+      try { await api('PATCH', url, { enabled: ev.target.checked }); }
+      finally { if (current()?.id === inst.id) await loadGetMod(inst); }
+    }) }), ` ${t('getmod.enable')}`)));
+  panel.append(h('h4', {}, info.mod ? `${info.mod.name} v${info.mod.version}` : t('getmod.noMod')),
+    h('details', {}, h('summary', {}, t('getmod.packages', { count: info.packages.length })),
+      h('ul', {}, info.packages.map(file => h('li', {}, file)))));
+  const packages = list => list.length ? t('getmod.observed', { files: list.map(p => p.workshopId
+    ? `${p.file} (Workshop ${p.workshopId})` : p.file).join(', ') }) : t('getmod.packageUnknown');
+  if (info.mod) panel.append(h('p', {}, packages(info.mod.packages)));
+  const list = h('ul');
+  for (const c of info.components) {
+    const parts = [t(c.installedManifest ? 'getmod.manifest' : 'getmod.noManifest')];
+    if (c.mas) parts.push(t('getmod.mas', c.mas));
+    if (c.signatureMatches === false) parts.push(t('getmod.signatureMismatch'));
+    if (c.base) {
+      parts.push(c.base.version ? t('getmod.base', { version: c.base.version }) : t('getmod.missingBase'));
+      if (c.base.mas) parts.push(t('getmod.baseMas', c.base.mas));
+    }
+    list.append(h('li', {}, `${c.name} v${c.version} · ${parts.join(' · ')}`, h('div', {}, packages(c.packages)),
+      c.base ? h('div', {}, t('getmod.basePackage', { state: packages(c.base.packages) })) : null));
+  }
+  panel.append(list);
+}
+
+async function pluginApi(method, url, body) {
+  const headers = { 'x-rf2-plugin-action': '1' };
+  if (body && !(body instanceof File)) headers['content-type'] = 'application/json';
+  const res = await fetch(url, { method, headers, body: body instanceof File ? body : body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw apiError(data, res.status);
+}
+
+async function loadPlugins(inst) {
+  const panel = $('#plugins-panel');
+  panel.textContent = t('tools.loading');
+  const url = `/api/instances/${inst.id}/plugins`;
+  const info = await api('GET', url).catch(error => ({ error }));
+  if (current()?.id !== inst.id || state.tab !== 'plugins') return;
+  if (info.error) { panel.textContent = info.error.message; return; }
+  const disabled = !info.writable || isRunning(current());
+  const refresh = async (method, endpoint, body) => {
+    await pluginApi(method, endpoint, body);
+    if (current()?.id === inst.id && state.tab === 'plugins') await loadPlugins(inst);
+  };
+  panel.replaceChildren(h('h3', {}, 'Plugin'), h('p', {}, t('plugins.scope', { profile: info.profile })),
+    h('p', { class: 'muted' }, t(info.writable ? 'plugins.restart' : 'plugins.readOnly')));
+  if (info.writable) {
+    const picker = h('input', { type: 'file', accept: '.dll', required: true, disabled, 'aria-label': t('plugins.select') });
+    panel.append(h('form', { class: 'form-actions', onsubmit: run(async ev => {
+      ev.preventDefault();
+      const file = picker.files[0];
+      if (!file) return;
+      const replace = info.plugins.some(p => p.name.toLowerCase() === file.name.toLowerCase());
+      if (replace && !confirm(t('plugins.confirmReplace', { file: file.name }))) return;
+      ev.submitter.disabled = true;
+      try { await refresh('POST', `${url}/upload?${new URLSearchParams({ name: file.name, replace: Number(replace) })}`, file); }
+      finally { ev.submitter.disabled = false; }
+    }) }, picker, h('button', { class: 'btn primary', disabled }, t('plugins.upload'))));
+  }
+  if (!info.plugins.length) panel.append(h('p', {}, t('plugins.empty')));
+  for (const plugin of info.plugins) {
+    const endpoint = `${url}/${encodeURIComponent(plugin.name)}`;
+    const status = plugin.enabled === null ? t('plugins.unconfigured') : t(plugin.enabled ? 'plugins.enabled' : 'plugins.disabled');
+    const details = h('details', {}, h('summary', {}, `${plugin.name} · ${status}`),
+      h('p', {}, `${plugin.size.toLocaleString(locale())} B · ${t(plugin.managed ? 'plugins.managed' : 'plugins.protected')}`),
+      h('p', {}, h('code', {}, `SHA-256 ${plugin.sha256}`)));
+    if (info.writable && plugin.configurable) {
+      const settings = { ...plugin.config };
+      delete settings[' Enabled'];
+      const editor = h('textarea', { rows: 5, disabled, 'aria-label': t('plugins.settings') }, JSON.stringify(settings, null, 2));
+      details.append(h('div', { class: 'form-actions' },
+        h('button', { class: 'btn', disabled, onclick: run(() => refresh('PATCH', endpoint, { enabled: !plugin.enabled })) },
+          t(plugin.enabled ? 'plugins.disable' : 'plugins.enable')),
+        plugin.managed ? h('button', { class: 'btn danger', disabled, onclick: run(async () => {
+          if (confirm(t('plugins.confirmRemove', { file: plugin.name }))) await refresh('DELETE', endpoint);
+        }) }, t('plugins.remove')) : null,
+        plugin.backup ? h('button', { class: 'btn', disabled, onclick: run(async () => {
+          if (confirm(t('plugins.confirmRestore', { file: plugin.name }))) await refresh('POST', `${endpoint}/restore`);
+        }) }, t('plugins.restore')) : null),
+        h('label', {}, t('plugins.settings'), editor),
+        h('div', { class: 'form-actions' },
+          h('button', { class: 'btn', disabled, onclick: run(() => refresh('PATCH', endpoint, { settings: JSON.parse(editor.value) })) }, t('common.save')),
+          plugin.settingsBackup ? h('button', { class: 'btn', disabled, onclick: run(() => refresh('PATCH', endpoint, { restore: true })) },
+            t('plugins.restoreSettings')) : null));
+    }
+    panel.append(details);
+  }
 }
 
 async function loadAdvanced() {

@@ -4,7 +4,7 @@
 // docs/technical-notes.md, "Server mods (.rfmod) without MAS2".
 //
 //   hash of a .mas      = 32 bytes at offset 0x58 of the header (written by whoever creates the MAS)
-//   component signature = sha256(Name + Version + hashes of its .mas files sorted by name, byte order)
+//   component signature = sha256(Name + Version + hashes of its .mas files in the signed order)
 //   mod signature       = sha256(ModName + ModVersion + hashRFM + Σ components(Name + Version + hashes))
 //   <Mod>_<ver>.mas      = MAS with <Mod>_<ver>.rfm + icons          (ModMgr -m)
 //   <Mod>.rfmod          = MAS with <Mod>_<ver>.mft + <Mod>_<ver>.mas (ModMgr -m, not encrypted)
@@ -15,11 +15,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { debuglog } from 'node:util';
 import { exists } from './rf2Files.js';
 import { runModMgr, winPath } from './modmgr.js';
 import { E } from './i18n.js';
 
 const TEMPLATES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates');
+const debug = debuglog('rf2-modbuilder');
 
 export const MAS_MAGIC = Buffer.from('66310544207d3f452d37085a293f0855', 'hex');
 const MAS_HASH_OFFSET = 0x58;
@@ -28,6 +30,11 @@ const MAS_HASH_LEN = 32;
 // Flags bits that ModMgr adds to the installed component and MAS2 does not write in the mod
 // (installed 3158016 = 0x303000, in the mod 3149824 = 0x301000).
 const INSTALLED_ONLY_FLAGS = 0x2000;
+// Component Flags bit read by the joining client (build 1134, JNIMultiplayer processState): when
+// it is set and the component is not installed, the client downloads it from the server's HTTP
+// port as GET /Packages/<signature>. MAS2 sets it (LVF1INDY reference: 3149840, 2134033); without
+// it the client never asks for the component and fails with "most likely cause is missing content".
+export const DOWNLOADABLE_FLAG = 0x10;
 
 const sha256 = s => crypto.createHash('sha256').update(s, 'latin1').digest('hex');
 const byNameCi = (a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0;
@@ -35,11 +42,16 @@ const byNameCi = (a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCas
 export const versionSuffix = version => String(version).replace(/\./g, '');
 
 // Numeric comparison by parts: 1.10 > 1.9, 3.61 > 3.60
+// Parts may carry a suffix (league updates such as "1.84_LVF1"): the leading number decides, then
+// the suffix, so 1.84_LVF1 > 1.7 > 1.6 and 1.84_LVF1 > 1.84; "1.0" equals "1".
 export function compareVersions(a, b) {
-  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  const pa = String(a).split('.'), pb = String(b).split('.');
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    const x = pa[i] ?? '0', y = pb[i] ?? '0';
+    const d = (parseInt(x, 10) || 0) - (parseInt(y, 10) || 0);
     if (d) return Math.sign(d);
+    const sx = x.replace(/^\d+/, ''), sy = y.replace(/^\d+/, '');
+    if (sx !== sy) return sx < sy ? -1 : 1;
   }
   return 0;
 }
@@ -79,21 +91,24 @@ export async function readMasHash(file) {
   }
 }
 
-// masFiles: [{ file, hash }]. MAS files sorted by name, case-sensitively (byte order): verified on
-// the stock CorvetteC6_PC ("C6RGT2_sounds.mas" before "C6_PC.mas"), the only component where the
-// case-insensitive order gave a different signature; for every other installed component the two
-// orders are the same.
-const byNameOrdinal = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const masPart = masFiles => [...masFiles].sort((a, b) => byNameOrdinal(a.file, b.file)).map(m => m.hash.toLowerCase()).join('');
+// Names in signatures are sorted case-insensitively with the letters folded to upper case, like
+// Windows' ordinal ignore-case comparison: '_' (0x5f) sorts after the letters. One rule matches
+// every signed manifest checked so far: CorvetteC6_PC ("C6RGT2_sounds.mas" before "C6_PC.mas",
+// where lower-case folding fails), the ASR F2004 Workshop component and the LVF1 update
+// ("2K_Cars.mas" before "2K_CMAPS.mas", where byte order fails) and the other installed content.
+const foldUpper = s => s.replace(/[a-z]+/g, m => m.toUpperCase());
+export const bySignedName = (a, b) => { a = foldUpper(a); b = foldUpper(b); return a < b ? -1 : a > b ? 1 : 0; };
+const masPart = masFiles => [...masFiles].sort((a, b) => bySignedName(a.file, b.file)).map(m => m.hash.toLowerCase()).join('');
+const componentPart = ({ name, version, masFiles }) => name + version + masPart(masFiles);
 
 export function componentSignature(name, version, masFiles) {
-  return sha256(name + version + masPart(masFiles));
+  return sha256(componentPart({ name, version, masFiles }));
 }
 
-// components: [{ name, version, masFiles }] in manifest order
+// components are hashed in name order (same rule), even if the manifest lists the track first
 export function modSignature(name, version, rfmHash, components) {
   return sha256(name + version + rfmHash.toLowerCase() +
-    components.map(c => c.name + c.version + masPart(c.masFiles)).join(''));
+    [...components].sort((a, b) => bySignedName(a.name, b.name)).map(componentPart).join(''));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -129,27 +144,29 @@ export function serializeManifest(sections) {
 
 // [Component] section for the mod, from the installed component's manifest: without RefCount,
 // Flags without the bits added at install time, signature recomputed and checked.
-export function componentForMod(installedSection) {
+export function componentForMod(installedSection, { downloadable = false } = {}) {
   const name = get(installedSection, 'Name');
   const version = get(installedSection, 'Version');
   const masFiles = masFilesOf(installedSection);
-  const signature = componentSignature(name, version, masFiles);
-  const declared = get(installedSection, 'Signature');
-  if (declared && declared.toLowerCase() !== signature) {
-    throw E(`Firma del componente ${name} v${version} non coerente con i suoi MAS: manifest alterato?`,
-      `Signature of component ${name} v${version} does not match its MAS files: altered manifest?`);
+  const component = { name, version, masFiles };
+  const declared = get(installedSection, 'Signature')?.toLowerCase();
+  const computed = componentSignature(name, version, masFiles);
+  if (declared && declared !== computed) {
+    throw E(`Creazione mod server: firma del componente ${name} v${version} non coerente con gli hash MAS del manifest`,
+      `Server mod build: signature of component ${name} v${version} does not match the manifest's MAS hashes`,
+      { signatureDetails: { declared, computed, masFiles } });
   }
   const entries = installedSection.entries
     .filter(([k]) => k !== 'RefCount')
-    .map(([k, v]) => k === 'Flags' ? [k, String(Number(v) & ~INSTALLED_ONLY_FLAGS)] : [k, v]);
-  return { type: 'Component', entries, name, version, masFiles };
+    .map(([k, v]) => k === 'Flags' ? [k, String((Number(v) & ~INSTALLED_ONLY_FLAGS) | (downloadable ? DOWNLOADABLE_FLAG : 0))] : [k, v]);
+  return { type: 'Component', entries, ...component };
 }
 
 // Windows FILETIME (100 ns intervals since 1601), used in the Date field
 export const fileTime = (date = new Date()) => String((BigInt(date.getTime()) + 11644473600000n) * 10000n);
 
 export function buildModManifest({ name, version, rfmFile, rfmHash, components, date = new Date(), meta = {} }) {
-  const comps = [...components].sort((a, b) => byNameCi(a.name, b.name));
+  const comps = [...components].sort((a, b) => bySignedName(a.name, b.name));
   const mod = {
     type: 'Mod',
     entries: [
@@ -315,38 +332,52 @@ export async function buildServerMod(installDir, spec, { outDir = path.join(inst
 
   const installed = await listComponents(installDir);
   const pick = (kind, want) => {
+    const versions = installed.filter(i => i.kind === kind && i.name === want.name);
     // without a version: the newest installed (after a Workshop update both stay installed)
-    const c = installed
-      .filter(i => i.kind === kind && i.name === want.name && (!want.version || i.version === want.version))
+    const c = versions
+      .filter(i => !want.version || i.version === want.version)
       .sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!c) {
       const v = want.version ? ` v${want.version}` : '';
       throw E(`${kind === 'track' ? 'Pista' : 'Auto'} non installata: ${want.name}${v}`, `${kind === 'track' ? 'Track' : 'Car'} not installed: ${want.name}${v}`);
     }
-    return c;
+    const baseSignature = get(c.section, 'BaseSignature')?.toLowerCase();
+    try {
+      const manifestComponent = componentForMod(c.section, { downloadable: true });
+      if (baseSignature && !versions.some(v => v !== c && get(v.section, 'Signature')?.toLowerCase() === baseSignature)) {
+        throw E(`Creazione mod server: manca il componente base richiesto da ${c.name} v${c.version}`,
+          `Server mod build: the base component required by ${c.name} v${c.version} is missing`);
+      }
+      return { component: c, manifestComponent };
+    } catch (e) {
+      debug('%o', { phase: 'component-validation', kind, name: c.name, requestedVersion: want.version,
+        selectedVersion: c.version, manifest: c.manifest, installedVersions: versions.map(v => v.version),
+        baseSignature, flags: get(c.section, 'Flags'), error: e.message, ...e.signatureDetails });
+      throw e;
+    }
   };
 
+  const tracks = spec.tracks.map(t => ({ selection: t, ...pick('track', t) }));
+  const cars = spec.cars.map(v => ({ selection: v, ...pick('vehicle', v) }));
   const layouts = [], trackIds = [], teams = [], components = [];
-  for (const t of spec.tracks) {
-    const c = pick('track', t);
+  for (const { selection: t, component: c, manifestComponent } of tracks) {
     // .gdb files are always needed: they give both the EventName for the .rfm and the ID for [TRACKS] of Dedicated<mod>.ini
     const all = (await readComponentDetails(installDir, c)).layouts;
     const chosen = t.layouts ? all.filter(l => t.layouts.includes(l.EventName) || t.layouts.includes(l.id)) : all;
     if (!chosen.length) throw E(`Nessun layout trovato in ${c.name}`, `No layout found in ${c.name}`);
     layouts.push(...chosen.map(l => l.EventName));
     trackIds.push(...chosen.map(l => l.id));
-    components.push(componentForMod(c.section));
+    components.push(manifestComponent);
   }
   const classes = new Set();
-  for (const v of spec.cars) {
-    const c = pick('vehicle', v);
+  for (const { selection: v, component: c, manifestComponent } of cars) {
     // .veh files are always needed: Description for the .rfm, Classes for the "MULTI Allowed Vehicles" filter
     const all = (await readComponentDetails(installDir, c)).vehicles;
     const chosen = v.teams ? all.filter(x => v.teams.includes(x.Description)) : all;
     if (!chosen.length) throw E(`Nessuna livrea (.veh) trovata in ${c.name}`, `No livery (.veh) found in ${c.name}`);
     teams.push(...chosen.map(x => x.Description));
     for (const x of chosen) if (x.Classes) classes.add(x.Classes);
-    components.push(componentForMod(c.section));
+    components.push(manifestComponent);
   }
 
   const base = modFileBase(name, version);
