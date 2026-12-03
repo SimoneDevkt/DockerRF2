@@ -199,7 +199,38 @@ export async function initializePluginProfile(installDir, profile) {
   }
 }
 
-export async function listPlugins(installDir, profile, includeSettings = false) {
+// Configuration file of a plugin: <name>.ini next to the DLL, shared by every profile (the plugins
+// shipped with the image, e.g. rf2LiveWeather, and LVF1Plugin read it there). rF2's
+// CustomPluginVariables.JSON only keeps numeric values, so text settings (addresses, keys,
+// coordinates) live in this file.
+export const MAX_CONFIG_SIZE = 64 * 1024;
+const configFileName = name => `${name.replace(/\.dll$/i, '')}.ini`;
+
+async function readPluginConfigFile(p, name, templatesDir) {
+  const file = configFileName(name);
+  const target = await nativePath(p.dlls, file);
+  if (await checkPath(target)) return { configFile: file, configText: await fs.readFile(target, 'utf8'), configExists: true };
+  // Not created yet: start from the template shipped with the image, if any
+  const base = file.replace(/\.ini$/i, '');
+  const template = templatesDir ? path.join(templatesDir, base, file) : null;
+  const text = template ? await fs.readFile(template, 'utf8').catch(e => missing(e) ?? '') : '';
+  return { configFile: file, configText: text, configExists: false, configTemplate: !!text };
+}
+
+export async function writePluginConfigFile(installDir, profile, name, text) {
+  pluginName(name);
+  if (typeof text !== 'string' || text.includes('\0')) throw bad('Testo di configurazione non valido', 'Invalid configuration text');
+  if (Buffer.byteLength(text) > MAX_CONFIG_SIZE) throw bad('File di configurazione oltre 64 KiB', 'Configuration file larger than 64 KiB', 413);
+  const p = await paths(installDir, profile);
+  if (!existing(p, name)) throw bad('Plugin assente', 'Plugin missing', 404);
+  const target = await nativePath(p.dlls, configFileName(name));
+  await checkPath(target);
+  if (!text.trim()) { await fs.unlink(target).catch(missing); return; }
+  // Windows line endings, as the INI files rF2 and its plugins ship with
+  await atomicWrite(target, text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'));
+}
+
+export async function listPlugins(installDir, profile, includeSettings = false, templatesDir = null) {
   const p = await paths(installDir, profile);
   const doc = await readConfig(p.config);
   const plugins = [];
@@ -217,6 +248,7 @@ export async function listPlugins(installDir, profile, includeSettings = false) 
       backup: managed && !!(await checkPath(backup(p, f.name))),
       settingsBackup: includeSettings && !!manageableName && !!(await checkPath(settingsBackup(p, f.name))),
       config: includeSettings ? config ?? null : null,
+      ...(includeSettings && manageableName ? await readPluginConfigFile(p, f.name, templatesDir) : {}),
       enabled: value === 0 || value === 1 ? Boolean(value) : null });
   }
   return plugins.sort((a, b) => a.name.localeCompare(b.name));

@@ -4,7 +4,7 @@
 
 #include <stddef.h>
 
-#define LW_VERSION "1.0.0"
+#define LW_VERSION "1.1.0"
 
 /* ---------- numbers and names ---------- */
 
@@ -17,6 +17,18 @@ void lw_norm(const char *in, char *out, size_t size);
 
 /* ---------- configuration ---------- */
 
+typedef struct { double lat, lon, alt; int has_alt; } lw_geo;
+
+enum { LW_PROVIDER_OPENMETEO, LW_PROVIDER_TOMORROW };
+
+#define LW_MAX_TRACKS 128
+#define LW_TOMORROW_MIN_UPDATE_S 180   /* Tomorrow.io free plan: 25 requests per hour, 500 per day */
+
+typedef struct {
+  char name[96];            /* lw_norm() of the track name */
+  lw_geo geo;
+} lw_track_geo;
+
 typedef struct {
   int enabled;              /* [General] Enabled */
   int dry_run;              /* [General] DryRun: fetch and log, never change the weather */
@@ -27,8 +39,12 @@ typedef struct {
   int has_manual;           /* [Geolocation] Latitude/Longitude both valid */
   double manual_lat, manual_lon;
   char track_alias[128];    /* [Geolocation] TrackAlias: name looked up instead of the reported one */
+  int n_tracks;             /* [Tracks] Name = latitude, longitude[, altitude] */
+  lw_track_geo tracks[LW_MAX_TRACKS];
 
-  int update_s;             /* [Weather] UpdateIntervalSeconds (60-3600) */
+  int provider;             /* [Weather] Provider: LW_PROVIDER_* */
+  char api_key[128];        /* [Weather] ApiKey (Tomorrow.io) */
+  int update_s;            /* [Weather] UpdateIntervalSeconds (60-3600) */
   int transition_s;         /* [Weather] TransitionSeconds (30-1800) */
   double full_rain_mmh;     /* [Weather] FullRainMmPerHour: rain intensity mapped to 100 % */
   double rain_mult;         /* [Weather] RainMultiplier */
@@ -54,9 +70,16 @@ void lw_config_defaults(lw_config *c);
 void lw_config_apply_ini(lw_config *c, const char *text,
                          void (*warn)(void *ctx, const char *msg), void *ctx);
 
-/* ---------- coordinates ---------- */
+/* Checks that need the whole configuration, after all the INI files: Tomorrow.io without an ApiKey
+ * falls back to Open-Meteo, its update interval is raised to LW_TOMORROW_MIN_UPDATE_S. */
+void lw_config_finish(lw_config *c, void (*warn)(void *ctx, const char *msg), void *ctx);
 
-typedef struct { double lat, lon, alt; int has_alt; } lw_geo;
+const char *lw_provider_name(int provider);
+
+/* Coordinates of a track from the [Tracks] section. Returns 1 when found. */
+int lw_config_track(const lw_config *c, const char *name, lw_geo *out);
+
+/* ---------- coordinates ---------- */
 
 int lw_geo_valid(double lat, double lon);
 
@@ -87,6 +110,14 @@ int lw_openmeteo_path(char *buf, size_t size, double lat, double lon);
  * Returns 0 ok, -1 not JSON or no "current" block, -2 the API reported an error (reason copied to
  * err), -3 values missing or out of range. */
 int lw_parse_openmeteo(const char *json, lw_obs *o, char *err, size_t err_size);
+
+/* Tomorrow.io (formerly ClimaCell) realtime request path (host api.tomorrow.io), the key
+ * percent-encoded. Returns 0 if it does not fit. */
+int lw_tomorrow_path(char *buf, size_t size, double lat, double lon, const char *api_key);
+
+/* Parses a Tomorrow.io realtime response. Intensities (mm/h) become amounts over a 60-minute step.
+ * Same return values as lw_parse_openmeteo. */
+int lw_parse_tomorrow(const char *json, lw_obs *o, char *err, size_t err_size);
 
 /* Rain level 0..max_rain for rF2 from the liquid precipitation of the step (rain + showers). */
 double lw_rain_level(const lw_obs *o, const lw_config *c);

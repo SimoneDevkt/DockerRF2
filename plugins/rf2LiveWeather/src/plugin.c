@@ -214,6 +214,7 @@ static void ensure_config(lw_plugin *p) {
   join(path, sizeof path, p->profile_dir, LW_NAME ".ini");
   int own = apply_ini_file(p, path);
   if (p->dry_run_var >= 0) p->cfg.dry_run = p->dry_run_var;
+  lw_config_finish(&p->cfg, collect_warning, p);
 
   char logdir[MAX_PATH], name[128];
   snprintf(logdir, sizeof logdir, "%s\\UserData\\Log", p->root);
@@ -228,8 +229,10 @@ static void ensure_config(lw_plugin *p) {
   lw_log(p, L_INFO, "Configuration: %s\\%s.ini %s, %s\\%s.ini %s", p->plugin_dir, LW_NAME, shared ? "read" : "not found",
          p->profile_dir, LW_NAME, own ? "read" : "not found");
   for (int i = 0; i < p->n_warnings; i++) lw_log(p, L_WARN, "%s", p->warnings[i]);
-  lw_log(p, L_INFO, "Mode: %s%s, update every %d s, transition %d s", p->cfg.dry_run ? "dry run (weather not changed)" : "live",
-         p->dry_run_var >= 0 ? " (DryRun from CustomPluginVariables.JSON)" : "", p->cfg.update_s, p->cfg.transition_s);
+  lw_log(p, L_INFO, "Mode: %s%s, weather from %s every %d s, transition %d s, %d track coordinates in [Tracks]",
+         p->cfg.dry_run ? "dry run (weather not changed)" : "live",
+         p->dry_run_var >= 0 ? " (DryRun from CustomPluginVariables.JSON)" : "", lw_provider_name(p->cfg.provider),
+         p->cfg.update_s, p->cfg.transition_s, p->cfg.n_tracks);
 }
 
 /* ---------- coordinates ---------- */
@@ -277,6 +280,10 @@ static void scan_gdb(lw_plugin *p, const char *dir, int depth, gdb_scan *s) {
 static int resolve_geo(lw_plugin *p, const char *track, lw_geo *g, char *src, size_t src_size) {
   const char *name = p->cfg.track_alias[0] ? p->cfg.track_alias : track;
   char path[MAX_PATH];
+  if (lw_config_track(&p->cfg, name, g)) {
+    snprintf(src, src_size, "INI [Tracks]");
+    return 1;
+  }
   if (p->cfg.has_manual) {
     g->lat = p->cfg.manual_lat;
     g->lon = p->cfg.manual_lon;
@@ -321,8 +328,9 @@ static const char *winhttp_error(DWORD e) {
   }
 }
 
-/* GET https://api.open-meteo.com<path>. Returns the HTTP status (0 on network errors). */
-static int http_get(lw_plugin *p, const char *path, char *body, size_t size, char *err, size_t err_size) {
+/* GET https://<host><path>. Returns the HTTP status (0 on network errors). */
+static int http_get(lw_plugin *p, const wchar_t *host, const char *path, char *body, size_t size, char *err,
+                    size_t err_size) {
   wchar_t wpath[1024];
   int status = 0;
   body[0] = 0;
@@ -333,7 +341,7 @@ static int http_get(lw_plugin *p, const char *path, char *body, size_t size, cha
   int ms = p->cfg.timeout_s * 1000;
   HINTERNET s = WinHttpOpen(L"" LW_NAME "/" LW_VERSION, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                             WINHTTP_NO_PROXY_BYPASS, 0);
-  HINTERNET c = s ? WinHttpConnect(s, L"api.open-meteo.com", INTERNET_DEFAULT_HTTPS_PORT, 0) : NULL;
+  HINTERNET c = s ? WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0) : NULL;
   HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", wpath, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                        WINHTTP_FLAG_SECURE) : NULL;
   if (!r) {
@@ -393,20 +401,25 @@ done:
 
 /* One request; on success the observation becomes the target of generation `gen`. */
 static int fetch_weather(lw_plugin *p, unsigned long gen, const char *track, const lw_geo *g) {
-  char path[512], err[256] = "";
+  char path[1024], err[256] = "";
   char *body = malloc(MAX_RESPONSE);
   if (!body) return 0;
-  lw_openmeteo_path(path, sizeof path, g->lat, g->lon);
-  lw_log(p, L_INFO, "Requesting Open-Meteo weather for %.4f, %.4f", g->lat, g->lon);
-  int status = http_get(p, path, body, MAX_RESPONSE, err, sizeof err);
+  /* the request path holds the API key: it is never logged */
+  const int tomorrow = p->cfg.provider == LW_PROVIDER_TOMORROW;
+  const char *provider = lw_provider_name(p->cfg.provider);
+  if (tomorrow) lw_tomorrow_path(path, sizeof path, g->lat, g->lon, p->cfg.api_key);
+  else lw_openmeteo_path(path, sizeof path, g->lat, g->lon);
+  lw_log(p, L_INFO, "Requesting %s weather for %.4f, %.4f", provider, g->lat, g->lon);
+  int status = http_get(p, tomorrow ? L"api.tomorrow.io" : L"api.open-meteo.com", path, body, MAX_RESPONSE, err,
+                        sizeof err);
   lw_obs o;
   int ok = 0;
-  if (!status) lw_log(p, p->stop ? L_DEBUG : L_WARN, "Open-Meteo request failed: %s", err);
+  if (!status) lw_log(p, p->stop ? L_DEBUG : L_WARN, "%s request failed: %s", provider, err);
   else {
-    int r = lw_parse_openmeteo(body, &o, err, sizeof err);
-    if (r == -2) lw_log(p, L_WARN, "Open-Meteo error (HTTP %d): %s", status, err);
-    else if (status != 200) lw_log(p, L_WARN, "Open-Meteo answered HTTP %d", status);
-    else if (r) lw_log(p, L_WARN, "Open-Meteo response not usable (%s): %.200s", r == -1 ? "no \"current\" block" : err, body);
+    int r = tomorrow ? lw_parse_tomorrow(body, &o, err, sizeof err) : lw_parse_openmeteo(body, &o, err, sizeof err);
+    if (r == -2) lw_log(p, L_WARN, "%s error (HTTP %d): %s", provider, status, err);
+    else if (status != 200) lw_log(p, L_WARN, "%s answered HTTP %d", provider, status);
+    else if (r) lw_log(p, L_WARN, "%s response not usable (%s): %.200s", provider, r == -1 ? "no weather block" : err, body);
     else ok = 1;
   }
   free(body);
@@ -463,9 +476,9 @@ static DWORD WINAPI worker(void *arg) {
           lw_log(p, L_INFO, "Coordinates of %s: latitude %.4f, longitude %.4f%s, source %s", track, geo.lat, geo.lon,
                  alt, src);
         } else {
-          lw_log(p, L_WARN, "No coordinates for track \"%s\": weather left unchanged. Add it to %s, set TrackAlias, "
-                 "or let the server manager extract them from the track's .gdb", p->cfg.track_alias[0] ? p->cfg.track_alias : track,
-                 p->cfg.geo_file);
+          lw_log(p, L_WARN, "No coordinates for track \"%s\": weather left unchanged. Add it to [Tracks] in " LW_NAME
+                 ".ini or to %s, set TrackAlias, or let the server manager extract them from the track's .gdb",
+                 p->cfg.track_alias[0] ? p->cfg.track_alias : track, p->cfg.geo_file);
         }
       }
       if (have_geo) {

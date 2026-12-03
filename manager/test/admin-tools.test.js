@@ -8,7 +8,7 @@ import { inspectGetMod, writeGetMod } from '../src/getmod.js';
 import { installTrackedPackage, packageReceipts } from '../src/package-receipts.js';
 import { removeComponent } from '../src/remove.js';
 import { changePluginFile, configurePlugin, initializePluginProfile, installPlugin, listPlugins,
-  pluginName, validatePluginHeader } from '../src/plugins.js';
+  pluginName, validatePluginHeader, writePluginConfigFile } from '../src/plugins.js';
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rf2-admin-'));
@@ -143,4 +143,43 @@ test('plugin writes preserve native JSON and restore settings and DLLs independe
   assert.equal((await testPlugin('new-profile')).enabled, false);
   await changePluginFile(dir, 'player', 'Test.dll', false);
   assert.equal(await testPlugin('player'), undefined);
+});
+
+test('plugin configuration files: template, CRLF writes, deletion and limits', async t => {
+  const dir = await setup(t);
+  const templates = path.join(dir, 'templates');
+  await fs.mkdir(path.join(templates, 'Weather'), { recursive: true });
+  await fs.writeFile(path.join(templates, 'Weather/Weather.ini'), '[Weather]\nProvider=OpenMeteo\n');
+  await fs.writeFile(path.join(dir, 'Bin64/Plugins/Weather.dll'), dll());
+  await fs.writeFile(path.join(dir, 'Bin64/Plugins/Other.dll'), dll());
+  const entry = async name => (await listPlugins(dir, 'player', true, templates)).find(p => p.name === name);
+  const iniFiles = async () => (await fs.readdir(path.join(dir, 'Bin64/Plugins'))).filter(f => /\.ini$/i.test(f));
+
+  let p = await entry('Weather.dll');
+  assert.deepEqual([p.configFile, p.configExists, p.configTemplate, p.configText],
+    ['Weather.ini', false, true, '[Weather]\nProvider=OpenMeteo\n']);
+  p = await entry('Other.dll');
+  assert.deepEqual([p.configFile, p.configExists, p.configTemplate, p.configText], ['Other.ini', false, false, '']);
+  assert.equal((await listPlugins(dir, 'player', false, templates))[0].configText, undefined);   // read-only listing
+
+  const ini = path.join(dir, 'Bin64/Plugins/Weather.ini');
+  await writePluginConfigFile(dir, 'player', 'Weather.dll', '[Tracks]\nMonza = 45.6156, 9.2811\r\n');
+  assert.equal(await fs.readFile(ini, 'utf8'), '[Tracks]\r\nMonza = 45.6156, 9.2811\r\n');
+  p = await entry('Weather.dll');
+  assert.deepEqual([p.configExists, p.configText], [true, '[Tracks]\r\nMonza = 45.6156, 9.2811\r\n']);
+  // an existing file with another case is updated, not duplicated
+  await fs.rename(ini, path.join(dir, 'Bin64/Plugins/weather.INI'));
+  await writePluginConfigFile(dir, 'player', 'Weather.dll', 'A=1');
+  assert.deepEqual(await iniFiles(), ['weather.INI']);
+  // an empty text deletes the file
+  await writePluginConfigFile(dir, 'player', 'Weather.dll', ' \r\n');
+  assert.deepEqual(await iniFiles(), []);
+  await writePluginConfigFile(dir, 'player', 'Weather.dll', '');
+
+  await assert.rejects(writePluginConfigFile(dir, 'player', 'Missing.dll', 'A=1'), { status: 404 });
+  await assert.rejects(writePluginConfigFile(dir, 'player', '../x.dll', 'A=1'));
+  await assert.rejects(writePluginConfigFile(dir, 'player', 'Weather.dll', 'A=\0'), { status: 400 });
+  await assert.rejects(writePluginConfigFile(dir, 'player', 'Weather.dll', 42), { status: 400 });
+  await assert.rejects(writePluginConfigFile(dir, 'player', 'Weather.dll', 'x'.repeat(64 * 1024 + 1)), { status: 413 });
+  assert.deepEqual(await iniFiles(), []);
 });

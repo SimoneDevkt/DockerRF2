@@ -108,7 +108,7 @@ void lw_config_defaults(lw_config *c) {
   c->log_backups = 3;
 }
 
-enum { K_BOOL, K_INT, K_DOUBLE, K_PERCENT, K_STR, K_COORD };
+enum { K_BOOL, K_INT, K_DOUBLE, K_PERCENT, K_STR, K_COORD, K_PROVIDER };
 
 typedef struct {
   const char *section, *key;
@@ -127,6 +127,8 @@ static const key_def KEYS[] = {
   { "Geolocation", "Latitude", K_COORD, F(manual_lat), -90, 90 },
   { "Geolocation", "Longitude", K_COORD, F(manual_lon), -180, 180 },
   { "Geolocation", "TrackAlias", K_STR, F(track_alias), 0, sizeof(((lw_config *)0)->track_alias) },
+  { "Weather", "Provider", K_PROVIDER, F(provider), 0, 0 },
+  { "Weather", "ApiKey", K_STR, F(api_key), 0, sizeof(((lw_config *)0)->api_key) },
   { "Weather", "UpdateIntervalSeconds", K_INT, F(update_s), 60, 3600 },
   { "Weather", "TransitionSeconds", K_INT, F(transition_s), 30, 1800 },
   { "Weather", "FullRainMmPerHour", K_DOUBLE, F(full_rain_mmh), 0.1, 200 },
@@ -153,6 +155,74 @@ static void warnf(void (*warn)(void *, const char *), void *ctx, const char *fmt
   char msg[256];
   snprintf(msg, sizeof msg, fmt, a, b);
   warn(ctx, msg);
+}
+
+/* [Tracks] Name = latitude, longitude[, altitude]. An empty value removes the track (a per-profile
+ * file can cancel an entry of the shared one). */
+static void set_track(lw_config *c, const char *key, const char *value, void (*warn)(void *, const char *), void *ctx) {
+  char name[sizeof c->tracks[0].name];
+  lw_norm(key, name, sizeof name);
+  if (!*name) { warnf(warn, ctx, "INI: [Tracks] entry \"%s\" without a track name, ignored%s", key, ""); return; }
+  int i = 0;
+  while (i < c->n_tracks && strcmp(c->tracks[i].name, name)) i++;
+  if (!*value) {
+    if (i < c->n_tracks) c->tracks[i] = c->tracks[--c->n_tracks];
+    return;
+  }
+  const char *parts[4];
+  size_t lens[4];
+  int n = 0;
+  for (const char *p = value; n < 4;) {
+    const char *comma = strchr(p, ',');
+    parts[n] = p;
+    lens[n++] = comma ? (size_t)(comma - p) : strlen(p);
+    if (!comma) break;
+    p = comma + 1;
+  }
+  lw_geo g = { 0 };
+  int ok = (n == 2 || n == 3) && lw_parse_double(parts[0], parts[0] + lens[0], &g.lat) &&
+           lw_parse_double(parts[1], parts[1] + lens[1], &g.lon) && lw_geo_valid(g.lat, g.lon);
+  if (ok && n == 3) {
+    g.has_alt = lw_parse_double(parts[2], parts[2] + lens[2], &g.alt) && fabs(g.alt) < 10000;
+    ok = g.has_alt;
+  }
+  if (!ok) {
+    warnf(warn, ctx, "INI: [Tracks] %s = \"%s\" is not \"latitude, longitude[, altitude]\", ignored", key, value);
+    return;
+  }
+  if (i == c->n_tracks) {
+    if (c->n_tracks == LW_MAX_TRACKS) { warnf(warn, ctx, "INI: [Tracks] too many entries, %s ignored%s", key, ""); return; }
+    c->n_tracks++;
+  }
+  snprintf(c->tracks[i].name, sizeof c->tracks[i].name, "%s", name);
+  c->tracks[i].geo = g;
+}
+
+int lw_config_track(const lw_config *c, const char *name, lw_geo *out) {
+  char want[sizeof c->tracks[0].name];
+  lw_norm(name, want, sizeof want);
+  if (!*want) return 0;
+  for (int i = 0; i < c->n_tracks; i++) {
+    if (!strcmp(c->tracks[i].name, want)) { *out = c->tracks[i].geo; return 1; }
+  }
+  return 0;
+}
+
+const char *lw_provider_name(int provider) {
+  return provider == LW_PROVIDER_TOMORROW ? "Tomorrow.io" : "Open-Meteo";
+}
+
+void lw_config_finish(lw_config *c, void (*warn)(void *, const char *), void *ctx) {
+  if (c->provider != LW_PROVIDER_TOMORROW) return;
+  if (!c->api_key[0]) {
+    warnf(warn, ctx, "INI: Provider = Tomorrow needs ApiKey in [Weather]: using %s%s", lw_provider_name(LW_PROVIDER_OPENMETEO), "");
+    c->provider = LW_PROVIDER_OPENMETEO;
+  } else if (c->update_s < LW_TOMORROW_MIN_UPDATE_S) {
+    char s[16];
+    snprintf(s, sizeof s, "%d", LW_TOMORROW_MIN_UPDATE_S);
+    warnf(warn, ctx, "INI: UpdateIntervalSeconds raised to %s for Tomorrow.io (%s)", s, "free plan: 25 requests per hour");
+    c->update_s = LW_TOMORROW_MIN_UPDATE_S;
+  }
 }
 
 void lw_config_apply_ini(lw_config *c, const char *text, void (*warn)(void *, const char *), void *ctx) {
@@ -186,9 +256,14 @@ void lw_config_apply_ini(lw_config *c, const char *text, void (*warn)(void *, co
     while (v < ve && is_ws(*v)) v++;
     while (ve > v && is_ws(ve[-1])) ve--;
     if (ve - v >= 2 && *v == '"' && ve[-1] == '"') { v++; ve--; }
-    char key[64], value[300];
+    char key[160], value[300];
     copy_str(key, sizeof key, s, (size_t)(ke - s));
     copy_str(value, sizeof value, v, (size_t)(ve - v));
+
+    if (ieq(section, "Tracks")) {
+      set_track(c, key, value, warn, ctx);
+      continue;
+    }
 
     const key_def *def = NULL;
     for (size_t i = 0; i < sizeof KEYS / sizeof KEYS[0]; i++) {
@@ -205,6 +280,14 @@ void lw_config_apply_ini(lw_config *c, const char *text, void (*warn)(void *, co
       if (def->lo < -90) { copy_str(lon, sizeof lon, value, strlen(value)); lon_set = 1; }
       else { copy_str(lat, sizeof lat, value, strlen(value)); lat_set = 1; }
       break;
+    case K_PROVIDER: {
+      char n[32];
+      lw_norm(value, n, sizeof n);
+      if (!strcmp(n, "openmeteo")) c->provider = LW_PROVIDER_OPENMETEO;
+      else if (!strcmp(n, "tomorrow") || !strcmp(n, "tomorrowio") || !strcmp(n, "climacell")) c->provider = LW_PROVIDER_TOMORROW;
+      else warnf(warn, ctx, "INI: Provider = \"%s\" unknown (OpenMeteo or Tomorrow), ignored%s", value, "");
+      break;
+    }
     default:
       if (!lw_parse_double(value, NULL, &d)) { warnf(warn, ctx, "INI: %s = \"%s\" is not a number, ignored", key, value); break; }
       if (d < def->lo || d > def->hi) {
@@ -460,6 +543,70 @@ int lw_parse_openmeteo(const char *json, lw_obs *o, char *err, size_t err_size) 
   json_number(cur, close, "wind_direction_10m", &o->wind_dir);
   if (!o->have) {
     if (err_size) copy_str(err, err_size, "no usable values in \"current\"", 29);
+    return -3;
+  }
+  return 0;
+}
+
+int lw_tomorrow_path(char *buf, size_t size, double lat, double lon, const char *api_key) {
+  char a[32], b[32], key[3 * 128 + 1];
+  fmt4(a, sizeof a, lat);
+  fmt4(b, sizeof b, lon);
+  size_t k = 0;
+  for (const unsigned char *s = (const unsigned char *)api_key; *s && k + 4 < sizeof key; s++) {
+    if (isalnum(*s) || *s == '-' || *s == '_' || *s == '.' || *s == '~') key[k++] = (char)*s;
+    else k += (size_t)snprintf(key + k, sizeof key - k, "%%%02X", *s);
+  }
+  key[k] = 0;
+  int n = snprintf(buf, size, "/v4/weather/realtime?location=%s,%s&units=metric&apikey=%s", a, b, key);
+  return n > 0 && (size_t)n < size;
+}
+
+int lw_parse_tomorrow(const char *json, lw_obs *o, char *err, size_t err_size) {
+  memset(o, 0, sizeof *o);
+  if (err_size) *err = 0;
+  if (!json) return -1;
+  const char *end = json + strlen(json);
+  const char *data = json_key(json, end, "data");
+  if (!data || *data != '{') {
+    /* error answer: {"code":401001,"type":"Invalid Key","message":"..."} */
+    char type[64] = "", message[200] = "";
+    json_string(json, end, "type", type, sizeof type);
+    if (!json_string(json, end, "message", message, sizeof message) && !*type) return -1;
+    if (err_size) snprintf(err, err_size, "%s%s%s", type, *type && *message ? ": " : "", message);
+    return -2;
+  }
+  const char *vals = json_key(data, end, "values");
+  if (!vals || *vals != '{') return -1;
+  const char *close = memchr(vals, '}', (size_t)(end - vals));
+  if (!close) return -1;
+  vals++;
+
+  json_string(data, vals, "time", o->time, sizeof o->time);
+  o->interval_s = 3600;     /* intensities are mm/h: the amount of one hour */
+  double t, c, w, r, fr, pr, sn;
+  if (json_number(vals, close, "temperature", &t) && t > -90 && t < 65) { o->temp_c = t; o->have |= LW_OBS_TEMP; }
+  if (json_number(vals, close, "cloudCover", &c) && c >= 0 && c <= 100) { o->cloud_pct = c; o->have |= LW_OBS_CLOUD; }
+  if (json_number(vals, close, "windSpeed", &w) && w >= 0 && w < 150) { o->wind_ms = w; o->have |= LW_OBS_WIND; }
+  int has_r = json_number(vals, close, "rainIntensity", &r) && r >= 0 && r < 500;
+  int has_fr = json_number(vals, close, "freezingRainIntensity", &fr) && fr >= 0 && fr < 500;
+  int has_pr = json_number(vals, close, "precipitationIntensity", &pr) && pr >= 0 && pr < 500;
+  if (has_r || has_fr) {
+    o->rain_mm = (has_r ? r : 0) + (has_fr ? fr : 0);
+    o->have |= LW_OBS_RAIN;
+  } else if (has_pr) {
+    o->rain_mm = pr;
+    o->have |= LW_OBS_RAIN;
+  }
+  o->precip_mm = o->rain_mm;
+  if (json_number(vals, close, "snowIntensity", &sn) && sn >= 0 && sn < 500) {
+    o->snow_cm = sn / 10.0;
+    o->precip_mm += sn;
+  }
+  json_number(vals, close, "humidity", &o->humidity);
+  json_number(vals, close, "windDirection", &o->wind_dir);
+  if (!o->have) {
+    if (err_size) copy_str(err, err_size, "no usable values in \"values\"", 28);
     return -3;
   }
   return 0;

@@ -66,6 +66,98 @@ static void test_config(void) {
   CHECK(!c.has_manual);
 }
 
+static void test_tracks(void) {
+  lw_config c;
+  lw_geo g;
+  lw_config_defaults(&c);
+  CHECK(c.n_tracks == 0 && !lw_config_track(&c, "Monza", &g));
+  warnings = 0;
+  lw_config_apply_ini(&c,
+    "[Tracks]\r\n"
+    "Autodromo Nazionale Monza = 45.6156, 9.2811, 162 ; checked on the map\r\n"
+    "SEBRING_12H_RC=27.4553,-81.347\r\n"
+    "Bad1 = 45.6\r\n"                /* one number */
+    "Bad2 = 95, 9\r\n"               /* latitude out of range */
+    "Bad3 = 45, 9, high\r\n"         /* altitude not a number */
+    "Bad4 = 1, 2, 3, 4\r\n"          /* too many values */
+    " = 1, 2\r\n"                    /* no name */
+    "--- = 1, 2\r\n", count_warn, NULL);   /* name without letters or digits */
+  CHECK(c.n_tracks == 2 && warnings == 6);
+  CHECK(lw_config_track(&c, "autodromo nazionale MONZA", &g) && g.lat == 45.6156 && g.lon == 9.2811 && g.has_alt && g.alt == 162);
+  CHECK(lw_config_track(&c, "Sebring 12h RC", &g) && g.lat == 27.4553 && !g.has_alt);
+  CHECK(!lw_config_track(&c, "Bad1", &g) && !lw_config_track(&c, "", &g));
+  /* a per-profile file replaces an entry and removes another one with an empty value */
+  lw_config_apply_ini(&c, "[tracks]\nSebring 12h RC = 27.45, -81.35\nAutodromo Nazionale Monza =\n", NULL, NULL);
+  CHECK(c.n_tracks == 1 && lw_config_track(&c, "SEBRING_12H_RC", &g) && g.lat == 27.45);
+  CHECK(!lw_config_track(&c, "Autodromo Nazionale Monza", &g));
+  /* full table */
+  lw_config_defaults(&c);
+  char ini[64];
+  warnings = 0;
+  for (int i = 0; i <= LW_MAX_TRACKS; i++) {
+    snprintf(ini, sizeof ini, "[Tracks]\nT%d = 1, 2\n", i);
+    lw_config_apply_ini(&c, ini, count_warn, NULL);
+  }
+  CHECK(c.n_tracks == LW_MAX_TRACKS && warnings == 1);
+}
+
+static void test_provider(void) {
+  lw_config c;
+  lw_config_defaults(&c);
+  CHECK(c.provider == LW_PROVIDER_OPENMETEO && !strcmp(lw_provider_name(c.provider), "Open-Meteo"));
+  warnings = 0;
+  lw_config_apply_ini(&c, "[Weather]\nProvider=ClimaCell\nApiKey = \"abc123\"\nUpdateIntervalSeconds=60\n", count_warn, NULL);
+  CHECK(c.provider == LW_PROVIDER_TOMORROW && !strcmp(c.api_key, "abc123") && warnings == 0);
+  lw_config_finish(&c, count_warn, NULL);
+  CHECK(c.provider == LW_PROVIDER_TOMORROW && c.update_s == LW_TOMORROW_MIN_UPDATE_S && warnings == 1);
+  lw_config_apply_ini(&c, "[Weather]\nProvider=Tomorrow.io\nApiKey=\n", NULL, NULL);
+  lw_config_finish(&c, count_warn, NULL);
+  CHECK(c.provider == LW_PROVIDER_OPENMETEO && warnings == 2);   /* no key: back to Open-Meteo */
+  lw_config_apply_ini(&c, "[Weather]\nProvider=OpenWeather\n", count_warn, NULL);
+  CHECK(c.provider == LW_PROVIDER_OPENMETEO && warnings == 3);
+  lw_config_apply_ini(&c, "[Weather]\nProvider=tomorrow\nApiKey=k\nUpdateIntervalSeconds=600\n", NULL, NULL);
+  lw_config_finish(&c, count_warn, NULL);
+  CHECK(c.provider == LW_PROVIDER_TOMORROW && c.update_s == 600 && warnings == 3);
+}
+
+/* documented example of the realtime endpoint */
+static const char *TM_OK =
+  "{\"data\":{\"time\":\"2023-02-09T13:49:00Z\",\"values\":{\"cloudBase\":0.57,\"cloudCeiling\":0.57,\"cloudCover\":100,"
+  "\"dewPoint\":0.88,\"freezingRainIntensity\":0.1,\"humidity\":96,\"precipitationProbability\":100,"
+  "\"pressureSurfaceLevel\":1004.92,\"rainIntensity\":2.3,\"sleetIntensity\":0,\"snowIntensity\":0.5,\"temperature\":1.38,"
+  "\"temperatureApparent\":-2.37,\"uvHealthConcern\":0,\"uvIndex\":0,\"visibility\":9.27,\"weatherCode\":4200,"
+  "\"windDirection\":89.13,\"windGust\":6.31,\"windSpeed\":3.88}},"
+  "\"location\":{\"lat\":45.6156,\"lon\":9.2811,\"name\":\"Monza\",\"type\":\"administrative\"}}";
+
+static void test_tomorrow(void) {
+  lw_obs o;
+  char err[200];
+  CHECK(lw_parse_tomorrow(TM_OK, &o, err, sizeof err) == 0);
+  CHECK(!strcmp(o.time, "2023-02-09T13:49:00Z") && o.interval_s == 3600);
+  CHECK(o.have == (LW_OBS_TEMP | LW_OBS_CLOUD | LW_OBS_WIND | LW_OBS_RAIN));
+  CHECK(o.temp_c == 1.38 && o.cloud_pct == 100 && o.wind_ms == 3.88 && NEAR(o.rain_mm, 2.4) && o.showers_mm == 0);
+  CHECK(o.humidity == 96 && o.wind_dir == 89.13 && NEAR(o.snow_cm, 0.05) && NEAR(o.precip_mm, 2.9));
+  lw_config c;
+  lw_config_defaults(&c);
+  CHECK(NEAR(lw_rain_level(&o, &c), 0.24));    /* 2.4 mm/h of 10 */
+
+  CHECK(lw_parse_tomorrow("{\"code\":401001,\"type\":\"Invalid Key\",\"message\":\"The method requires authentication but it was not presented or is invalid.\"}",
+                          &o, err, sizeof err) == -2);
+  CHECK(!strncmp(err, "Invalid Key: The method requires", 32));
+  CHECK(lw_parse_tomorrow("{\"code\":429001,\"type\":\"Too Many Calls\"}", &o, err, sizeof err) == -2 && !strcmp(err, "Too Many Calls"));
+  CHECK(lw_parse_tomorrow("<html>502</html>", &o, err, sizeof err) == -1);
+  CHECK(lw_parse_tomorrow("{\"data\":{\"time\":\"x\"}}", &o, err, sizeof err) == -1);
+  CHECK(lw_parse_tomorrow("{\"data\":{\"values\":{\"temperature\":null,\"cloudCover\":120}}}", &o, err, sizeof err) == -3);
+  CHECK(lw_parse_tomorrow("{\"data\":{\"values\":{\"precipitationIntensity\":5}}}", &o, err, sizeof err) == 0);
+  CHECK(o.have == LW_OBS_RAIN && o.rain_mm == 5);
+
+  char path[1024];
+  CHECK(lw_tomorrow_path(path, sizeof path, 45.61561, 9.28114, "aB3-_.~"));
+  CHECK(!strcmp(path, "/v4/weather/realtime?location=45.6156,9.2811&units=metric&apikey=aB3-_.~"));
+  CHECK(lw_tomorrow_path(path, sizeof path, -1, 2, "a b&c=d") && strstr(path, "apikey=a%20b%26c%3Dd"));
+  CHECK(!lw_tomorrow_path(path, 30, 1, 1, "k"));
+}
+
 static const char *XML =
   "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rF2TrackGeoData>\n  <TrackGeoData>\n"
   "    <rF2TrackData Name=\"SEBRING_12H_RC\">\n      <Longitude>-81.347</Longitude>\n"
@@ -224,9 +316,12 @@ static void test_steps(void) {
 int main(void) {
   test_numbers();
   test_config();
+  test_tracks();
+  test_provider();
   test_xml();
   test_gdb();
   test_openmeteo();
+  test_tomorrow();
   test_conversion();
   test_steps();
   printf("%d checks, %d failures\n", checks, failures);

@@ -853,6 +853,17 @@ async function loadPlugins(inst) {
           h('button', { class: 'btn', disabled, onclick: run(() => refresh('PATCH', endpoint, { settings: JSON.parse(editor.value) })) }, t('common.save')),
           plugin.settingsBackup ? h('button', { class: 'btn', disabled, onclick: run(() => refresh('PATCH', endpoint, { restore: true })) },
             t('plugins.restoreSettings')) : null));
+      // <plugin>.ini next to the DLL: text settings (addresses, keys, coordinates) the JSON cannot hold
+      const config = h('textarea', { rows: 12, class: 'mono', spellcheck: 'false', disabled,
+        'aria-label': t('plugins.configFile', { file: plugin.configFile }) }, plugin.configText ?? '');
+      details.append(h('label', {}, t('plugins.configFile', { file: plugin.configFile }), config),
+        h('p', { class: 'muted' }, t(plugin.configExists ? 'plugins.configShared'
+          : plugin.configTemplate ? 'plugins.configTemplate' : 'plugins.configMissing')),
+        h('div', { class: 'form-actions' },
+          h('button', { class: 'btn', disabled, onclick: run(async () => {
+            if (!config.value.trim() && plugin.configExists && !confirm(t('plugins.confirmConfigDelete', { file: plugin.configFile }))) return;
+            await refresh('PUT', `${endpoint}/config`, { text: config.value });
+          }) }, t('common.save'))));
     }
     panel.append(details);
   }

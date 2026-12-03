@@ -1,32 +1,41 @@
 # rf2LiveWeather
 
 rFactor 2 internals plugin that applies the real, current weather of the track's location: air
-temperature, cloud cover, rain and wind speed from [Open-Meteo](https://open-meteo.com/), refreshed
+temperature, cloud cover, rain and wind speed from [Open-Meteo](https://open-meteo.com/) (free, no
+key) or [Tomorrow.io](https://www.tomorrow.io/) (formerly ClimaCell, with your API key), refreshed
 during the session and changed gradually. It runs inside the dedicated server (Windows or Linux with
 Wine), without a window, an external program or manual steps.
 
-Status: version 1.0.0, verified on the rF2 dedicated server (build 1134) under Wine in DockerRF2:
-temperature and rain are applied; see [Tests](#tests) and [Known limitations](#known-limitations).
+Status: version 1.1.0. Version 1.0.0 was verified on the rF2 dedicated server (build 1134) under Wine
+in DockerRF2: temperature and rain are applied; see [Tests](#tests) and
+[Known limitations](#known-limitations).
 
 ## How it works
 
 1. **Track**: rF2 reports the track name to the plugin (`ScoringInfoV01::mTrackName`, the `.gdb`
    file's `TrackName`) about five times per second; a change of track is detected at once.
 2. **Coordinates**, in this order:
-   1. `Latitude`/`Longitude` in the INI file (one server, one track: use a per-profile INI);
-   2. `GeoDataFile` (default `rF2GeoData.xml`, the format of the older rf2WeatherPlugin);
-   3. `rf2LiveWeather-geo.xml`, written by the DockerRF2 server manager before each start from the
+   1. the `[Tracks]` section of the INI file, one line per track
+      (`Track name = latitude, longitude[, altitude]`), to correct a track whose `.gdb` is wrong;
+   2. `Latitude`/`Longitude` in the INI file (one server, one track: use a per-profile INI);
+   3. `GeoDataFile` (default `rF2GeoData.xml`, the format of the older rf2WeatherPlugin);
+   4. `rf2LiveWeather-geo.xml`, written by the DockerRF2 server manager before each start from the
       `.gdb` files inside the tracks' `.mas` archives (`Latitude`, `Longitude` and `Altitude` are
       standard `.gdb` fields);
-   4. loose `.gdb` files under `Installed\Locations` (`ReadGDB=1`).
+   5. loose `.gdb` files under `Installed\Locations` (`ReadGDB=1`).
 
    Names are compared ignoring case, spaces and punctuation; each `.gdb` contributes its
    `TrackName`, `EventName`, `VenueName`, section name and file name. Two entries with the same name
    and different coordinates are ignored. Without coordinates the weather is left unchanged; the
    server's own location is never used.
-3. **Weather**: a worker thread asks Open-Meteo (HTTPS through WinHTTP, certificates validated)
-   for the `current` values every `UpdateIntervalSeconds`. Errors keep the last valid weather and
+3. **Weather**: a worker thread asks the provider (HTTPS through WinHTTP, certificates validated)
+   for the current values every `UpdateIntervalSeconds`. Errors keep the last valid weather and
    retry with a doubling delay. rF2's callbacks never wait for the network.
+   - `Provider=OpenMeteo` (default): Open-Meteo's `current` block, model data at 15-minute steps.
+   - `Provider=Tomorrow` with `ApiKey`: Tomorrow.io's realtime endpoint (`/v4/weather/realtime`).
+     The free plan allows 25 requests per hour, so the interval is at least 180 s; servers sharing
+     a key share the limit. Without a key the plugin falls back to Open-Meteo. The key is never
+     written to the log.
 4. **Applying it**: through `AccessWeather()` (`WeatherControlInfoV01`). Each change gives rF2 a
    target `TransitionSeconds` in the future, and rF2 interpolates. Rain and clouds change by at most
    `MaxRainStepPercent`/`MaxCloudStepPercent` per transition, and the rain never rises above the
@@ -40,9 +49,13 @@ temperature and rain are applied; see [Tests](#tests) and [Known limitations](#k
 | `wind_speed_10m` (m/s) | `mWindMaxSpeed` (m/s) | none |
 | `rain` + `showers` (mm in the 15-minute step) | `mRaining` 0-1 (all nodes) | mm/h = mm × 3600 / step; level = (mm/h × `RainMultiplier` / `FullRainMmPerHour`) ^ `RainExponent`, at most `MaxRainPercent` |
 
+With Tomorrow.io: `temperature`, `cloudCover`, `windSpeed` (metric units) and `rainIntensity` +
+`freezingRainIntensity` (mm/h, or `precipitationIntensity` when those are missing), with the same
+conversions.
+
 Not applied, because the SDK has no field for them: wind direction, humidity, pressure, snow
-(logged only). Open-Meteo's `current` values are model data at 15-minute steps, not a station
-reading.
+(logged only). Both providers give gridded, model-based values, not a reading of a station at the
+track.
 
 ## Files
 
@@ -103,8 +116,11 @@ value wins.
 
 Troubleshooting:
 
-- `No coordinates for track "..."`: add the name shown in the log to `rF2GeoData.xml`, or set
-  `TrackAlias`/`Latitude`/`Longitude` in the profile's INI.
+- `No coordinates for track "..."`, or coordinates that are wrong in the track's `.gdb`: add the name
+  shown in the log to `[Tracks]` (`Track name = latitude, longitude`). The log line
+  `Coordinates of ...` names the source used.
+- `Tomorrow.io error (HTTP 401): Invalid Auth`: wrong `ApiKey`. `HTTP 429: Too Many Calls`: the
+  plan's limit was reached (raise `UpdateIntervalSeconds`); the last weather is kept meanwhile.
 - `Open-Meteo request failed: DNS name not resolved` / `TLS certificate or handshake failure`: the
   server has no Internet access, or Wine cannot find the CA certificates (`ca-certificates` package).
 - No log at all: the DLL was not loaded (`Could not load plugin ...` in `UserData/Log/trace*.txt`)
@@ -131,9 +147,12 @@ call from rF2 (exports and vtable slots, stubs included) to `rf2LiveWeather-call
 
 ## Tests
 
-- `tests/test_core.c`: unit tests of the platform-independent code: numbers, INI, XML, `.gdb`, the
-  Open-Meteo parser (real responses, errors, incomplete JSON), conversions, gradual steps and fields
-  rF2 does not report back. They run in every build.
+- `tests/test_core.c`: unit tests of the platform-independent code: numbers, INI and `[Tracks]`,
+  XML, `.gdb`, the Open-Meteo and Tomorrow.io parsers (real and documented responses, errors,
+  incomplete JSON), conversions, gradual steps and fields rF2 does not report back. They run in every
+  build.
+- Tomorrow.io was reached with the harness on Windows; with an invalid key the plugin logs the API's
+  `Invalid Auth` answer and keeps the weather. A request with a valid key has not been made yet.
 - `tests/harness.c`: a program that plays rF2: it loads the DLL, checks the exports and the object
   layout, calls the vtable slots like rF2 and simulates rF2's weather interpolation. Scenarios:
   `session` (two tracks, track change, end of session), `abort` (Shutdown during an HTTPS request),
@@ -163,4 +182,5 @@ Call sequence seen on the dedicated server (diagnostic build):
 ## License
 
 MIT, like the rest of the repository. Weather data: Open-Meteo (CC BY 4.0), free for non-commercial
-use; check their terms for commercial servers.
+use; check their terms for commercial servers. Tomorrow.io data is subject to the terms of your
+Tomorrow.io plan.

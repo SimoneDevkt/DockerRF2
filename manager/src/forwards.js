@@ -1,6 +1,6 @@
 // TCP forwards from the loopback of the manager's host (the container) to another host. They serve
 // plugins whose server address is fixed in the DLL, e.g. a database on "localhost":
-//   RF2_TCP_FORWARDS="3306=mariadb:3306"        (several: "3306=db:3306,8086=metrics.example.com:8086")
+//   RF2_TCP_FORWARDS="3306=db.example.com:3306" (several: "3306=db:3306,8086=metrics.example.com:8086")
 // Each entry listens on 127.0.0.1 and, when available, on ::1, since "localhost" can resolve to either.
 import net from 'node:net';
 

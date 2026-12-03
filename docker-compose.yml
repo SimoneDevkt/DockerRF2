@@ -51,21 +51,5 @@ services:
       RF2HOOK_MAIN_BATCH_MS: "${RF2HOOK_MAIN_BATCH_MS:-0}"
       RF2HOOK_THREAD_NAMES: "${RF2HOOK_THREAD_NAMES:-0}"
 
-  # Optional database for plugins that write to MySQL/MariaDB. Started only with the "mariadb"
-  # profile (COMPOSE_PROFILES=mariadb in .env); the plugins reach it with RF2_TCP_FORWARDS=3306=mariadb:3306.
-  # The port is not published: add "ports: [127.0.0.1:3306:3306]" to reach it from the host.
-  mariadb:
-    image: mariadb:11.8
-    profiles: [mariadb]
-    restart: always
-    environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-}
-      MARIADB_DATABASE: ${MARIADB_DATABASE:-}
-      MARIADB_USER: ${MARIADB_USER:-}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-}
-    volumes:
-      - mariadb-data:/var/lib/mysql
-
 volumes:
   rf2-server:
-  mariadb-data:

@@ -17,7 +17,7 @@ import * as events from './events.js';
 import * as upload from './upload.js';
 import { inspectGetMod, writeGetMod } from './getmod.js';
 import { installTrackedPackage } from './package-receipts.js';
-import { listPlugins, installPlugin, configurePlugin, changePluginFile, initializePluginProfile } from './plugins.js';
+import { listPlugins, installPlugin, configurePlugin, changePluginFile, initializePluginProfile, writePluginConfigFile } from './plugins.js';
 import { ServerUpdater } from './serverupdate.js';
 import { SystemSampler } from './sysstats.js';
 import { DiagnosticSampler, PERF_INTERVAL_MS } from './perfstats.js';
@@ -33,6 +33,8 @@ const PORT = Number(process.env.PORT ?? 8080);
 const USER = process.env.MANAGER_USER ?? 'admin';
 const PASSWORD = process.env.MANAGER_PASSWORD ?? '';
 const PLUGIN_WRITES = !!PASSWORD && process.env.RF2_PLUGIN_MANAGEMENT === '1';
+// Plugins shipped with the image (Dockerfile: /opt/rf2-manager/plugins/<name>/), with their INI templates
+const PLUGIN_TEMPLATES = path.join(ROOT, 'plugins');
 
 if (HOST !== '127.0.0.1' && HOST !== 'localhost' && !PASSWORD) {
   console.error('MANAGER_PASSWORD is required when HOST is not localhost.');
@@ -450,7 +452,7 @@ async function withPluginWrite(inst, req, shared, fn) {
 
 route('GET', '/api/instances/:id/plugins', async ({ id }) => {
   const { installDir, profile } = getInstance(id).config;
-  return { profile, writable: PLUGIN_WRITES, plugins: await listPlugins(installDir, profile, PLUGIN_WRITES).catch(fail(400)) };
+  return { profile, writable: PLUGIN_WRITES, plugins: await listPlugins(installDir, profile, PLUGIN_WRITES, PLUGIN_TEMPLATES).catch(fail(400)) };
 });
 
 route('POST', '/api/instances/:id/plugins/upload', async ({ id, req, query }) => {
@@ -472,6 +474,13 @@ route('PATCH', '/api/instances/:id/plugins/:file', ({ id, req, file, body }) => 
   const inst = getInstance(id);
   return withPluginWrite(inst, req, false, (_, { installDir, profile }) => configurePlugin(installDir,
     profile, decodePluginName(file), body).catch(fail(400)));
+});
+
+// <plugin>.ini next to the DLL: shared by the installation, like the DLL
+route('PUT', '/api/instances/:id/plugins/:file/config', ({ id, req, file, body }) => {
+  const inst = getInstance(id);
+  return withPluginWrite(inst, req, true, (_, { installDir, profile }) => writePluginConfigFile(installDir,
+    profile, decodePluginName(file), body?.text).catch(fail(400)));
 });
 
 for (const [method, suffix, restore] of [['DELETE', '', false], ['POST', '/restore', true]]) {

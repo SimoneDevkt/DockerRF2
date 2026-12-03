@@ -91,13 +91,19 @@ trust. They run with the dedicated server's permissions. Stop the affected insta
 changes and restart explicitly afterwards. DLLs are shared by instances using the same installation.
 Settings belong to each profile. New DLLs start disabled in the existing profiles managed by the UI.
 
+Each plugin has two editors. The JSON settings are its entry in the profile's
+`CustomPluginVariables.JSON`. rF2 keeps only the numeric variables the plugin declares there: it
+drops other keys when it exits and does not start with a text value. The configuration file is
+`<plugin>.ini` next to the DLL, shared by every profile, for text settings such as database
+addresses, API keys or track coordinates. For a plugin shipped with the image, the editor starts
+from its template.
+
 Some plugins connect to a server whose address is fixed in the DLL, typically a MySQL/MariaDB
 database on `localhost`. Inside the container `localhost` is the container itself:
 `RF2_TCP_FORWARDS` makes the manager listen there and relay the connections elsewhere.
 
 | Database | `.env` |
 |---|---|
-| Optional `mariadb` service of the compose file | `COMPOSE_PROFILES=mariadb`, `MARIADB_*` and `RF2_TCP_FORWARDS=3306=mariadb:3306` |
 | On the Docker host | `RF2_TCP_FORWARDS=3306=host.docker.internal:3306`; the database must listen on the Docker bridge, not only on 127.0.0.1 |
 | Remote | `RF2_TCP_FORWARDS=3306=db.example.com:3306` |
 
@@ -108,8 +114,9 @@ encryption: across the Internet use a VPN or an SSH tunnel. The image includes `
 
 The image also ships [rf2LiveWeather](plugins/rf2LiveWeather/README.md)
 (`/opt/rf2-manager/plugins/rf2LiveWeather/`), a plugin that applies the real weather of the track's
-location. When it is installed, the manager writes the coordinates of the event's tracks for it
-before each start.
+location, from Open-Meteo or Tomorrow.io (API key). When it is installed, the manager writes the
+coordinates of the event's tracks for it before each start. A wrong coordinate can be corrected in
+the `[Tracks]` section of `rf2LiveWeather.ini`, from the Plugin tab.
 
 ## Documentation
 
