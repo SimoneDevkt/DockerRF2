@@ -91,6 +91,10 @@ curl -fsS -u admin http://127.0.0.1:8090/api/diagnostics
 | `manager.eventLoopDelay` | Event-loop delay histogram percentiles in milliseconds since the previous snapshot. Node samples at 20 ms resolution, so an idle loop typically reads around 20 ms. `intervalMs` measures the time between sample starts, and `sampleMs` measures the snapshot collection time. |
 | `linux.throttling`, `linux.memoryEvents`, `linux.pressure` | Cumulative periods, throttled periods and microseconds, cgroup v2 memory events, and PSI. PSI reports percentages for the last 10, 60 and 300 seconds and cumulative `totalUsec`. The scope is the cgroup where available or the Linux system otherwise. |
 
+The Live tab shows dedicated-process CPU. The sidebar's container CPU includes every process in the
+container, including Wine and the manager. In both displays, 100% is one logical CPU. Check
+`cpuCapacity` to see how much CPU the container can use with its current affinity and quota.
+
 The first reading and a newly observed PID need a second sample for CPU rates. Unavailable Linux data,
 including PSS or pressure when the kernel does not expose it, is represented by `null`. Ordinary
 polling does not scan threads or memory maps. Set `RF2_DIAGNOSTICS=0` and restart the manager to stop

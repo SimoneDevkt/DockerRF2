@@ -3,7 +3,9 @@ FROM debian:bookworm-slim AS rf2hook
 RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY headless /src/headless
-RUN sh /src/headless/build.sh /out
+RUN cc -Wall -Wextra -Werror /src/headless/tests/pacing.c -o /tmp/test-pacing \
+ && /tmp/test-pacing && rm /tmp/test-pacing \
+ && sh /src/headless/build.sh /out
 # rf2LiveWeather plugin (plugins/rf2LiveWeather): unit tests, then the DLL and its test harness
 COPY plugins/rf2LiveWeather /src/plugins/rf2LiveWeather
 RUN sh /src/plugins/rf2LiveWeather/build.sh /out/rf2LiveWeather

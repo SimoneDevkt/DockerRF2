@@ -16,6 +16,10 @@
  *  RF2HOOK_OFF=1   changes nothing (only the steam_api64 proxy is left)
  *  RF2HOOK_LOG     log file name (default rf2hook.log)
  *  RF2HOOK_JAR     JVM classpath instead of Bin/rFactor2.jar (OSGi cache per server)
+ *  RF2HOOK_NET_NONALERTABLE=0|1  override the ISI network wait's legacy alertable policy
+ *  RF2HOOK_NET_RECV_MAX=<n>      cap UDP datagrams drained per ISI pass (0=off, 1-1024)
+ *  RF2HOOK_NET_GSN_CACHE=1       cache getsockname() on the ISI UDP receive path
+ *  RF2HOOK_PACING_STATS=1  log aggregate timing at the ISI network wait
  *  RF2HOOK_IOCP_RELAY=1    serve the Boost.Asio IOCP polls from a relay thread (Wine CPU)
  *  RF2HOOK_FAST_MUTEX=1    ISI networking mutexes as user-space locks (Wine CPU)
  *  RF2HOOK_NETCHECK_S=<s>  seconds between the Internet connectivity checks (default 1)
@@ -24,6 +28,8 @@
  *
  * Log: <installation>\UserData\Log\<RF2HOOK_LOG>
  */
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <tlhelp32.h>
 #include <ctype.h>
@@ -31,6 +37,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "pacing.h"
 
 /* ---------- log ---------- */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
@@ -146,6 +153,11 @@ typedef struct {
   DWORD crt_thread_call_rva, crt_initaddr_off;
   DWORD netcheck_sleep_call_rva; /* Sleep(1000) of the Internet connectivity test thread */
   DWORD main_sleep_call_rva;     /* main loop Sleep(time to the next tick) */
+  /* ISI UDP receive path (0x5cc6e0): unbounded recvfrom() drain loop at 0x5cc8ee and
+   * per-packet getsockname() at 0x5cdd34 (0x5cdcf0), both called only from 0x5c74a0 */
+  DWORD iat_recvfrom_rva, net_recvfrom_call_rva;
+  DWORD iat_getsockname_rva, net_getsockname_call_rva;
+  DWORD iat_closesocket_rva, iat_bind_rva;
 } Build;
 
 /* Addresses found with headless/tools/pe_find.py starting from ReconfigureServer (1134: 0x1404adfe0),
@@ -190,6 +202,10 @@ static const Build BUILDS[] = {
     0x2c0adc, 0x90,
     0x4b07b6,
     0x4b0a8e,
+    /* WS2_32 IAT slots and ISI UDP receive call sites */
+    0x799ad8, 0x5cc8ee,
+    0x799b30, 0x5cdd34,
+    0x799a58, 0x799a50,
   },
 };
 
@@ -515,16 +531,198 @@ static sleepex_fn g_sleepex_orig;
 static sleep_fn g_sleep_orig;
 static uintptr_t g_net_sleepex_ret;
 static uintptr_t g_main_spin_ret;
-static DWORD g_net_sleep_ms = 50;
+static NetPacing g_net_pacing;
+static LONGLONG g_net_stats_frequency;
+static unsigned g_net_recv_max;
+static __thread unsigned g_net_recv_count;
+static __thread int g_net_recv_capped;
+static __thread struct {
+  LONGLONG previous, start, max_at;
+  unsigned buckets[7], max_us, max_wait_us, apc;
+  unsigned recv_pkts, recv_max_batch, recv_capped, gsn_hits;
+} g_net_stats;
+
+/* Count intervals between wait returns in non-cumulative buckets, with upper
+ * bounds of 1, 2, 5, 10, 25 and 50 ms, plus an overflow bucket. */
+static void record_net_pacing(LONGLONG entered, LONGLONG returned, DWORD result) {
+  static const unsigned bounds_us[] = {1000, 2000, 5000, 10000, 25000, 50000};
+  if (result == WAIT_IO_COMPLETION) g_net_stats.apc++;
+  if (g_net_stats.previous) {
+    LONGLONG us = (returned - g_net_stats.previous) * 1000000 / g_net_stats_frequency;
+    unsigned gap = us > UINT32_MAX ? UINT32_MAX : (unsigned)us;
+    unsigned bucket = 0;
+    while (bucket < sizeof bounds_us / sizeof bounds_us[0] && gap > bounds_us[bucket]) bucket++;
+    g_net_stats.buckets[bucket]++;
+    if (!g_net_stats.max_at || gap > g_net_stats.max_us) {
+      LONGLONG wait_us = (returned - entered) * 1000000 / g_net_stats_frequency;
+      g_net_stats.max_us = gap;
+      g_net_stats.max_wait_us = wait_us > gap ? gap : (unsigned)wait_us;
+      g_net_stats.max_at = returned;
+    }
+    if (returned - g_net_stats.start >= g_net_stats_frequency * 15) {
+      unsigned *b = g_net_stats.buckets;
+      logf_("NET_PACING window_ms=%lld gap_buckets=%u,%u,%u,%u,%u,%u,%u max_gap_us=%u max_gap_age_ms=%lld max_gap_wait_us=%u apc_returns=%u recv_pkts=%u recv_max_batch=%u recv_capped=%u gsn_hits=%u",
+        (long long)((returned - g_net_stats.start) * 1000 / g_net_stats_frequency),
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], g_net_stats.max_us,
+        (long long)((returned - g_net_stats.max_at) * 1000 / g_net_stats_frequency),
+        g_net_stats.max_wait_us, g_net_stats.apc,
+        g_net_stats.recv_pkts, g_net_stats.recv_max_batch,
+        g_net_stats.recv_capped, g_net_stats.gsn_hits);
+      memset(b, 0, sizeof g_net_stats.buckets);
+      g_net_stats.max_us = g_net_stats.max_wait_us = g_net_stats.apc = 0;
+      g_net_stats.recv_pkts = g_net_stats.recv_max_batch = g_net_stats.recv_capped = g_net_stats.gsn_hits = 0;
+      g_net_stats.max_at = 0;
+      g_net_stats.start = returned;
+    }
+  } else {
+    g_net_stats.start = returned;
+  }
+  g_net_stats.previous = returned;
+}
 
 static DWORD WINAPI sleepex_hook(DWORD ms, BOOL alertable) {
-  if ((uintptr_t)__builtin_return_address(0) == g_net_sleepex_ret && ms <= 1) {
-    ms = g_net_sleep_ms;
-    /* In this dedicated-server loop the alertable wait is only pacing.
-     * APC delivery is not required, and FALSE avoids alertable-wait IPC under Wine. */
-    alertable = FALSE;
+  if ((uintptr_t)__builtin_return_address(0) != g_net_sleepex_ret || ms > 1)
+    return g_sleepex_orig(ms, alertable);
+  int capped = g_net_recv_capped;
+  if (g_net_stats_frequency && g_net_recv_count > g_net_stats.recv_max_batch)
+    g_net_stats.recv_max_batch = g_net_recv_count;
+  g_net_recv_count = 0;
+  g_net_recv_capped = 0;
+  /* When Receive() was capped, packets remain in the UDP socket buffer: yield instead of
+   * adding an artificial sleep so the backlog drains promptly while Send() stays interleaved. */
+  if (capped) ms = 0;
+  else if (g_net_pacing.sleep_ms) ms = g_net_pacing.sleep_ms;
+  if (g_net_pacing.nonalertable) alertable = FALSE;
+  if (!g_net_stats_frequency) return g_sleepex_orig(ms, alertable);
+
+  LARGE_INTEGER entered, returned;
+  DWORD saved_error = GetLastError();
+  BOOL have_start = QueryPerformanceCounter(&entered);
+  SetLastError(saved_error);
+  DWORD result = g_sleepex_orig(ms, alertable);
+  saved_error = GetLastError();
+  if (have_start && QueryPerformanceCounter(&returned))
+    record_net_pacing(entered.QuadPart, returned.QuadPart, result);
+  SetLastError(saved_error);
+  return result;
+}
+
+/* ---------- ISI UDP receive cap & getsockname cache (Wine) ----------
+ * 0x5cc6e0 drains the non-blocking UDP socket in an unbounded recvfrom() loop until WSAEWOULDBLOCK,
+ * calling getsockname() on every datagram. Under Wine, when per-packet processing approaches the
+ * incoming packet interval (~400 pkt/s per client), Receive() can livelock for seconds and starve
+ * Send(). Capping recvfrom() per pass forces Send() to flush regularly; caching getsockname()
+ * removes a redundant socket call per datagram. */
+typedef int (WSAAPI *recvfrom_fn)(SOCKET, char *, int, int, struct sockaddr *, int *);
+typedef int (WSAAPI *getsockname_fn)(SOCKET, struct sockaddr *, int *);
+typedef int (WSAAPI *closesocket_fn)(SOCKET);
+typedef int (WSAAPI *bind_fn)(SOCKET, const struct sockaddr *, int);
+static recvfrom_fn g_recvfrom_orig;
+static getsockname_fn g_getsockname_orig;
+static closesocket_fn g_closesocket_orig;
+static bind_fn g_bind_orig;
+static uintptr_t g_net_recvfrom_ret;
+static uintptr_t g_net_getsockname_ret;
+
+static int WSAAPI recvfrom_hook(SOCKET s, char *buf, int len, int flags,
+                                struct sockaddr *from, int *fromlen) {
+  if ((uintptr_t)__builtin_return_address(0) != g_net_recvfrom_ret)
+    return g_recvfrom_orig(s, buf, len, flags, from, fromlen);
+  if (g_net_recv_max && g_net_recv_count >= g_net_recv_max) {
+    if (!g_net_recv_capped) {
+      g_net_recv_capped = 1;
+      g_net_stats.recv_capped++;
+    }
+    WSASetLastError(WSAEWOULDBLOCK);
+    return SOCKET_ERROR;
   }
-  return g_sleepex_orig(ms, alertable);
+  int r = g_recvfrom_orig(s, buf, len, flags, from, fromlen);
+  if (r > 0) {
+    g_net_recv_count++;
+    g_net_stats.recv_pkts++;
+  }
+  return r;
+}
+
+#define GSN_SLOTS 16
+typedef struct {
+  SOCKET sock;
+  int len;
+  struct sockaddr_storage addr;
+} GsnEntry;
+static GsnEntry g_gsn_cache[GSN_SLOTS];
+static SRWLOCK g_gsn_lock = SRWLOCK_INIT;
+static unsigned g_gsn_next;
+
+static int sockaddr_bound(const struct sockaddr *sa, int len) {
+  if (sa->sa_family == AF_INET && len >= (int)sizeof(struct sockaddr_in))
+    return ((const struct sockaddr_in *)sa)->sin_port != 0;
+  if (sa->sa_family == AF_INET6 && len >= (int)sizeof(struct sockaddr_in6))
+    return ((const struct sockaddr_in6 *)sa)->sin6_port != 0;
+  return 0;
+}
+
+static void gsn_invalidate(SOCKET s) {
+  if (s == INVALID_SOCKET) return;
+  AcquireSRWLockExclusive(&g_gsn_lock);
+  for (int i = 0; i < GSN_SLOTS; i++)
+    if (g_gsn_cache[i].len && g_gsn_cache[i].sock == s) g_gsn_cache[i].len = 0;
+  ReleaseSRWLockExclusive(&g_gsn_lock);
+}
+
+static int WSAAPI closesocket_hook(SOCKET s) {
+  gsn_invalidate(s);
+  int r = g_closesocket_orig(s);
+  gsn_invalidate(s);
+  return r;
+}
+
+static int WSAAPI bind_hook(SOCKET s, const struct sockaddr *name, int namelen) {
+  gsn_invalidate(s);
+  int r = g_bind_orig(s, name, namelen);
+  gsn_invalidate(s);
+  return r;
+}
+
+static int WSAAPI getsockname_hook(SOCKET s, struct sockaddr *name, int *namelen) {
+  if ((uintptr_t)__builtin_return_address(0) != g_net_getsockname_ret || !name || !namelen || *namelen <= 0)
+    return g_getsockname_orig(s, name, namelen);
+  AcquireSRWLockShared(&g_gsn_lock);
+  for (int i = 0; i < GSN_SLOTS; i++) {
+    if (g_gsn_cache[i].len && g_gsn_cache[i].sock == s) {
+      if (*namelen >= g_gsn_cache[i].len) {
+        memcpy(name, &g_gsn_cache[i].addr, (size_t)g_gsn_cache[i].len);
+        *namelen = g_gsn_cache[i].len;
+        ReleaseSRWLockShared(&g_gsn_lock);
+        g_net_stats.gsn_hits++;
+        return 0;
+      }
+      break;
+    }
+  }
+  ReleaseSRWLockShared(&g_gsn_lock);
+  int r = g_getsockname_orig(s, name, namelen);
+  if (r == 0 && *namelen > 0 && *namelen <= (int)sizeof(struct sockaddr_storage) && sockaddr_bound(name, *namelen)) {
+    AcquireSRWLockExclusive(&g_gsn_lock);
+    int slot = -1;
+    for (int i = 0; i < GSN_SLOTS; i++) {
+      if (g_gsn_cache[i].len && g_gsn_cache[i].sock == s) { slot = i; break; }
+      if (!g_gsn_cache[i].len && slot < 0) slot = i;
+    }
+    if (slot < 0) slot = (int)(g_gsn_next++ % GSN_SLOTS);
+    g_gsn_cache[slot].sock = s;
+    g_gsn_cache[slot].len = *namelen;
+    memcpy(&g_gsn_cache[slot].addr, name, (size_t)*namelen);
+    ReleaseSRWLockExclusive(&g_gsn_lock);
+  }
+  return r;
+}
+
+static void pacing_env(const char *name, char *value, DWORD capacity) {
+  if (GetEnvironmentVariableA(name, value, capacity) >= capacity) {
+    logf_("CPU pacing: %s is too long, using legacy default", name);
+    value[0] = 0;
+  }
 }
 
 /* "rFactor2 Internet connectivity test thread" (0x4b0760): InternetCheckConnectionA("http://www.google.com",
@@ -693,7 +891,7 @@ static BOOL WINAPI releasemutex_hook(HANDLE h) {
  * a zero timeout and an empty port, and Boost.Asio polls its port once per 400 Hz tick. With the
  * relay, one thread of ours waits on the port with an INFINITE timeout and copies every packet,
  * unchanged and in order, into a queue in memory; the game's polls read that queue without system
- * calls. A completion reaches the game at the same tick as before, and an empty poll costs nothing. */
+ * calls. There is no poll spacing, but the relay must run before a completion becomes visible. */
 #define RELAY_CAP 1024
 #define RELAY_MAX 4
 #define RELAY_STOP_KEY ((ULONG_PTR)0x52463248u) /* "RF2H": sent by our CloseHandle hook */
@@ -839,7 +1037,7 @@ static BOOL WINAPI closehandle_hook(HANDLE h) {
   return g_closehandle_orig(h);
 }
 
-/* GetQueuedCompletionStatus served from the relay, with the same results Windows would give */
+/* Serve completion packets and empty-poll results from the relay. */
 static BOOL relay_gqcs(IocpRelay *r, LPDWORD bytes, PULONG_PTR key, LPOVERLAPPED *overlapped, DWORD timeout) {
   DWORD start = GetTickCount();
   for (;;) {
@@ -979,21 +1177,57 @@ static void pacing_install(void) {
   HMODULE k32 = GetModuleHandleA("kernel32.dll");
   if (!k32) return;
   char v[16];
-  long net_ms = 50;
-  if (GetEnvironmentVariableA("RF2HOOK_NET_SLEEP_MS", v, sizeof v)) {
-    char *e;
-    long n = strtol(v, &e, 10);
-    if (e != v && n >= 0 && n <= 50) net_ms = n;
-  }
-  if (net_ms > 0 && check_bytes("net_sleepex", g_build->net_sleepex_call_rva, g_build->net_sleepex_call, 6)) {
+  char net_ms[16] = "", net_nonalertable[16] = "";
+  pacing_env("RF2HOOK_NET_SLEEP_MS", net_ms, sizeof net_ms);
+  pacing_env("RF2HOOK_NET_NONALERTABLE", net_nonalertable, sizeof net_nonalertable);
+  g_net_pacing = net_pacing(net_ms, net_nonalertable);
+  char stats[16] = "";
+  pacing_env("RF2HOOK_PACING_STATS", stats, sizeof stats);
+  LARGE_INTEGER stats_frequency;
+  if (pacing_option(stats, 1, 0) && QueryPerformanceFrequency(&stats_frequency))
+    g_net_stats_frequency = stats_frequency.QuadPart;
+  char recv_max_env[16] = "", gsn_cache_env[16] = "";
+  pacing_env("RF2HOOK_NET_RECV_MAX", recv_max_env, sizeof recv_max_env);
+  pacing_env("RF2HOOK_NET_GSN_CACHE", gsn_cache_env, sizeof gsn_cache_env);
+  g_net_recv_max = (unsigned)pacing_option(recv_max_env, 1024, 0);
+  int gsn_cache = pacing_option(gsn_cache_env, 1, 0);
+  int net_hook = 0;
+  if ((g_net_pacing.sleep_ms || g_net_pacing.nonalertable || g_net_stats_frequency || g_net_recv_max) &&
+      check_bytes("net_sleepex", g_build->net_sleepex_call_rva, g_build->net_sleepex_call, 6)) {
     void *fn = (void *)GetProcAddress(k32, "SleepEx");
-    g_net_sleep_ms = (DWORD)net_ms;
     g_net_sleepex_ret = g_base + g_build->net_sleepex_call_rva + 6;
-    if (fn && patch_iat(g_build->iat_sleepex_rva, fn, (void *)sleepex_hook, (void **)&g_sleepex_orig))
-      logf_("CPU pacing: net thread SleepEx(0|1, FALSE/TRUE) -> %lu ms, alertable disabled", (unsigned long)g_net_sleep_ms);
+    net_hook = fn && patch_iat(g_build->iat_sleepex_rva, fn, (void *)sleepex_hook, (void **)&g_sleepex_orig);
   }
-  int nospin = 1;
-  if (GetEnvironmentVariableA("RF2HOOK_MAIN_NOSPIN", v, sizeof v) && v[0] == '0') nospin = 0;
+  if (!net_hook) g_net_recv_max = 0; /* sleepex_hook is required to reset g_net_recv_count each pass */
+  logf_("CPU pacing: ISI wait hook=%s sleep_override_ms=%u nonalertable=%d stats=%d (zero sleep override keeps original)",
+    net_hook ? "active" : "off", net_hook ? g_net_pacing.sleep_ms : 0,
+    net_hook && g_net_pacing.nonalertable, net_hook && g_net_stats_frequency);
+  HMODULE ws2 = GetModuleHandleA("ws2_32.dll");
+  int recv_hook = 0, gsn_hook = 0;
+  if (ws2 && (g_net_recv_max || (net_hook && g_net_stats_frequency)) &&
+      is_iat_call(g_build->net_recvfrom_call_rva, g_build->iat_recvfrom_rva)) {
+    void *fn = (void *)GetProcAddress(ws2, "recvfrom");
+    g_net_recvfrom_ret = g_base + g_build->net_recvfrom_call_rva + 6;
+    recv_hook = fn && patch_iat(g_build->iat_recvfrom_rva, fn, (void *)recvfrom_hook, (void **)&g_recvfrom_orig);
+  }
+  if (ws2 && gsn_cache &&
+      is_iat_call(g_build->net_getsockname_call_rva, g_build->iat_getsockname_rva)) {
+    void *cs = (void *)GetProcAddress(ws2, "closesocket");
+    void *bd = (void *)GetProcAddress(ws2, "bind");
+    void *gs = (void *)GetProcAddress(ws2, "getsockname");
+    g_net_getsockname_ret = g_base + g_build->net_getsockname_call_rva + 6;
+    /* patch closesocket and bind first so cache invalidation is active before any entry is cached */
+    if (cs && bd && gs &&
+        patch_iat(g_build->iat_closesocket_rva, cs, (void *)closesocket_hook, (void **)&g_closesocket_orig) &&
+        patch_iat(g_build->iat_bind_rva, bd, (void *)bind_hook, (void **)&g_bind_orig) &&
+        patch_iat(g_build->iat_getsockname_rva, gs, (void *)getsockname_hook, (void **)&g_getsockname_orig))
+      gsn_hook = 1;
+  }
+  logf_("CPU pacing: ISI UDP recv_hook=%s recv_max=%u getsockname_cache=%d",
+    recv_hook ? "active" : "off", recv_hook ? g_net_recv_max : 0, gsn_hook);
+  char main_nospin[16] = "";
+  pacing_env("RF2HOOK_MAIN_NOSPIN", main_nospin, sizeof main_nospin);
+  int nospin = pacing_option(main_nospin, 1, 1);
   if (nospin && check_bytes("main_spin", g_build->main_spin_call_rva, g_build->main_spin_call, 6))
     g_main_spin_ret = g_base + g_build->main_spin_call_rva + 6;
   long netcheck_s = 0;
@@ -1017,9 +1251,10 @@ static void pacing_install(void) {
     g_main_batch_ms = (DWORD)batch_ms;
   }
   void *sleep_addr = (void *)GetProcAddress(k32, "Sleep");
-  if ((g_main_spin_ret || g_netcheck_ret || g_main_sleep_ret) && sleep_addr &&
-      patch_iat(g_build->iat_sleep_rva, sleep_addr, (void *)sleep_hook, (void **)&g_sleep_orig)) {
-    if (g_main_spin_ret) logf_("CPU pacing: main loop Sleep(0) spin -> 1 ms");
+  int sleep_hook_active = (g_main_spin_ret || g_netcheck_ret || g_main_sleep_ret) && sleep_addr &&
+      patch_iat(g_build->iat_sleep_rva, sleep_addr, (void *)sleep_hook, (void **)&g_sleep_orig);
+  logf_("CPU pacing: main nospin=%d", sleep_hook_active && g_main_spin_ret);
+  if (sleep_hook_active) {
     if (g_main_sleep_ret) logf_("CPU pacing: main loop ticks batched, pauses of at least %ld ms", batch_ms);
     if (g_netcheck_ret) logf_("CPU pacing: Internet connectivity test every %ld s instead of 1 s", netcheck_s);
   }

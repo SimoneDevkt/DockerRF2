@@ -194,7 +194,11 @@ Environment variables:
 | `RF2HOOK_CTL_PORT`, `RF2HOOK_CTL_TOKEN` | control channel |
 | `RF2HOOK_LOG` | log file name in `UserData/Log/` (default `rf2hook.log`) |
 | `RF2HOOK_JAR` | WebUI jar path instead of `Bin/rFactor2.jar` (several servers) |
-| `RF2HOOK_NET_SLEEP_MS` | minimum `SleepEx` interval in ms for the ISI networking thread (`0x5c760e`, default `50`; `0` disables) |
+| `RF2HOOK_NET_SLEEP_MS` | replacement duration in ms for the ISI networking thread's short `SleepEx` calls (`0x5c760e`, default `50`; `0` keeps the original duration) |
+| `RF2HOOK_NET_NONALERTABLE` | `0` preserves alertable waits, `1` forces non-alertable waits at that site. Unset retains the legacy behavior, forcing non-alertable only with a positive sleep override. |
+| `RF2HOOK_NET_RECV_MAX` | maximum UDP datagrams drained per ISI pass (`0x5cc8ee`, `1`–`1024`; default `0`, unbounded) before returning `WSAEWOULDBLOCK` so `Send()` flushes promptly |
+| `RF2HOOK_NET_GSN_CACHE=1` | cache `WS2_32!getsockname` on the ISI UDP receive path (`0x5cdd34`, invalidated on `closesocket`/`bind`; default off) |
+| `RF2HOOK_PACING_STATS=1` | aggregate intervals between ISI wait calls, `WAIT_IO_COMPLETION` returns, and UDP receive batch counters every 15 seconds (default off) |
 | `RF2HOOK_MAIN_NOSPIN` | replace the main loop `Sleep(0)` spin-wait (`0x4b0ac5`) with `Sleep(1)` (default `1`; `0` disables) |
 | `RF2HOOK_IOCP_POLL_MS` | space the empty Boost.Asio IOCP polls of the main loop (`0x85a30`) by 1–20 ms (default `0`, disabled) |
 | `RF2HOOK_IOCP_RELAY=1` | serve those polls from a relay thread instead (see [CPU pacing](#cpu-pacing-wine); default off) |
@@ -266,12 +270,20 @@ idle CPU load and `wineserver` IPC traffic:
 - **ISI networking thread (`0x5c74a0`)**: calls `SleepEx(0|1, TRUE)` at `0x5c760e` (~1000 Hz, threshold
   `1/8192 s`). Because `bAlertable = TRUE`, every call forces a `wineserver` IPC round-trip in Wine.
   The DLL hooks `KERNEL32!SleepEx` via the IAT (`0x799398`), restricted to return address `0x5c7614`.
-  It raises `ms <= 1` to `RF2HOOK_NET_SLEEP_MS` (default `50` ms, i.e. 20 Hz) and changes this ISI wait
-  to non-alertable. Other `SleepEx` calls remain unchanged, and the 400 Hz simulation clock is untouched.
-  This thread is the ISI network pump: each pass polls the game sockets (`select`, i.e.
-  `IOCTL_AFD_POLL` under Wine) and processes the networking queues, so a packet from a client can wait
-  up to the whole pause before it is read. With 50 ms drivers saw a very variable ping; the value can
-  be set in `.env` (`RF2HOOK_NET_SLEEP_MS`, 0–50).
+  With the legacy settings it replaces `ms <= 1` with `RF2HOOK_NET_SLEEP_MS` (default `50` ms,
+  at most about 20 iterations/s) and makes this wait non-alertable. Set `RF2HOOK_NET_NONALERTABLE=0`
+  to preserve APC dispatch, or `1` to measure a non-alertable wait at the original 0/1 ms duration
+  with `RF2HOOK_NET_SLEEP_MS=0`. The timing probe for this call site is independently opt-in.
+  [Microsoft SleepEx documentation](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleepex)
+  This thread is the ISI network pump: each pass calls `Receive()` (`0x5c9870`, up to 3 times) and
+  then `Send()` (`0x5c9b30`). Inside `Receive()`, `0x5cc6e0` drains the non-blocking UDP socket in an
+  unbounded `recvfrom()` loop (`0x5cc8ee`) until `WSAEWOULDBLOCK`, calling `getsockname()` (`0x5cdd34`)
+  on every received datagram. Under Wine on a busy or preempted vCPU, sustained incoming traffic
+  (~400 pkt/s per client) can starve `Send()` and trigger large outgoing bursts. Setting
+  `RF2HOOK_NET_RECV_MAX` (e.g. `16`) caps datagrams drained per pass and yields (`SleepEx(0)`) while
+  packets remain queued so `Send()` stays interleaved; `RF2HOOK_NET_GSN_CACHE=1` caches `getsockname()`
+  for bound sockets. With 50 ms drivers saw a very variable ping; the wait can be set in `.env`
+  (`RF2HOOK_NET_SLEEP_MS`, 0–50).
 - **Main 400 Hz simulation loop (`0x4b092c`–`0x4b0b1a`)**: paces ticks at `tick_count / 400.0` using
   `Sleep(remaining_ms - 0.499)` (`0x4b0a8e`) followed by a `Sleep(0)` spin-wait (`0x4b0ac5`). The DLL
   hooks `KERNEL32!Sleep` via the IAT (`0x799168`), restricted to return address `0x4b0acb`, turning
@@ -311,11 +323,11 @@ port with a timeout at `0x8567c`.
 `RF2HOOK_IOCP_RELAY=1` replaces the spacing: when the poll site first sees a port, a relay thread
 (`rf2hook-iocp`) waits on it with an `INFINITE` timeout and copies every packet (result, last error,
 bytes, key, `OVERLAPPED`) in order into a 1,024-entry queue in memory. The calls at `0x85a30` and
-`0x8567c` are served from that queue with the results Windows would give: an empty poll costs no system
-call and a completion is seen at the same tick as before, without the delay of the spacing. The exe's
+`0x8567c` read the in-memory queue. An empty poll avoids the Wine request. A completion may reach a
+later tick if the relay thread has not published it when the game polls. The exe's
 `CloseHandle` is hooked so that when Boost.Asio closes the port the relay thread is stopped first
-(a marker packet), and the handle value can be reused. If the relay's own wait fails, the calls go
-straight to Wine again.
+(a marker packet), and the handle value can be reused. If the relay's own wait fails, the game
+consumes the queued packets before the hook falls back to Wine.
 
 **ISI networking mutexes.** A `WINEDEBUG=+server` trace with zero vehicles, on a host without ntsync
 (Docker Desktop, WSL 2 kernel 5.15; Esync/Fsync disabled), counted ~5,700 wineserver requests per
