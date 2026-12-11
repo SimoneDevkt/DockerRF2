@@ -69,6 +69,23 @@ Intervals cover the work between waits, including scheduling and diagnostic logg
 Run matched windows with the probe on for timing and off for CPU. Packet arrivals and
 sends require their own measurements.
 
+## Per-thread CPU affinity
+
+`RF2_THREAD_CPU=1` in `.env` enables the experiment and selects Linux CPU 1. Leave it empty for
+the baseline. Use the same container CPU allowance in both runs and allow at least two CPUs.
+Remove a single-CPU Compose override or a `taskset` launch prefix from both runs.
+
+The helper puts the rF2 main and ISI network threads and the matching Wine prefix's
+`wineserver` on the selected CPU. Other dedicated threads, including JVM and Steam, use the
+remaining CPUs available to the manager. The manager keeps its existing affinity. The helper
+checks for new threads twice per second. Instances in the same container share this setting
+and may share a `wineserver`.
+
+Check the `Thread affinity` lines in the instance log and the actual masks in
+`/proc/<pid>/task/<tid>/status` under `Cpus_allowed_list`. Compare the UDP p99 and the counts
+of gaps over 100 ms and 1 s, including the join phase. Clear `RF2_THREAD_CPU` and recreate
+the container to restore the baseline, including the affinity of any shared `wineserver`.
+
 ## Apply and roll back
 
 Use the Compose project and overrides for the test deployment. Build the candidate once

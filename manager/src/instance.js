@@ -239,6 +239,8 @@ export class Instance extends EventEmitter {
     env.RF2HOOK_CTL_PORT = String(this.ctl.port);
     env.RF2HOOK_CTL_TOKEN = this.ctl.token;
     env.RF2HOOK_LOG = this.hookLogName;
+    const threadCpu = process.platform === 'linux' ? env.RF2_THREAD_CPU?.trim() : '';
+    if (threadCpu) env.RF2HOOK_THREAD_NAMES = '1';
     // WebUI cache separate for each server (several servers on the same installation)
     if (!IS_WINDOWS) {
       try {
@@ -297,6 +299,17 @@ export class Instance extends EventEmitter {
     };
     pipe(proc.stdout, 'stdout');
     pipe(proc.stderr, 'stderr');
+    if (threadCpu && proc.pid) {
+      const affinity = spawn('rf2-thread-affinity', [String(proc.pid), threadCpu], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      pipe(affinity.stderr, 'manager');
+      affinity.on('error', err => this.log(L(
+        `Affinità dei thread non attivata: ${err.message}`,
+        `Thread affinity was not enabled: ${err.message}`,
+      )));
+      proc.once('exit', () => affinity.kill());
+    }
 
     proc.on('error', err => {
       this.setError(err);

@@ -5,7 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x
 COPY headless /src/headless
 RUN cc -Wall -Wextra -Werror /src/headless/tests/pacing.c -o /tmp/test-pacing \
  && /tmp/test-pacing && rm /tmp/test-pacing \
- && sh /src/headless/build.sh /out
+ && sh /src/headless/build.sh /out \
+ && cc -O2 -Wall -Wextra -Werror /src/headless/thread-affinity.c -o /out/rf2-thread-affinity
 # rf2LiveWeather plugin (plugins/rf2LiveWeather): unit tests, then the DLL and its test harness
 COPY plugins/rf2LiveWeather /src/plugins/rf2LiveWeather
 RUN sh /src/plugins/rf2LiveWeather/build.sh /out/rf2LiveWeather
@@ -107,6 +108,7 @@ COPY manager/public /opt/rf2-manager/public
 COPY manager/templates /opt/rf2-manager/templates
 COPY manager/catalog /opt/rf2-manager/catalog
 COPY --from=rf2hook /out/steam_api64.dll /opt/rf2-manager/rf2hook/steam_api64.dll
+COPY --from=rf2hook /out/rf2-thread-affinity /usr/local/bin/rf2-thread-affinity
 COPY --from=rf2hook /out/rf2LiveWeather/rf2LiveWeather.dll /out/rf2LiveWeather/rf2LiveWeather.ini \
      /out/rf2LiveWeather/rF2GeoData.xml /out/rf2LiveWeather/harness.exe /opt/rf2-manager/plugins/rf2LiveWeather/
 
